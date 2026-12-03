@@ -1,3 +1,5 @@
+[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/GodJeam/badge.svg)](https://hub.xerj.org/contributors/GodJeam)
+
 # Vault Agents
 
 An **Obsidian** desktop plugin that connects local AI CLI agents (**Antigravity**, **OpenCode**, **Hermes Agent**, and **Pi**) directly to your vault. Chat with agents, attach vault notes or documents, inspect live tool calls, and manage sessions without leaving Obsidian.
