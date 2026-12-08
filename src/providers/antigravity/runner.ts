@@ -19,6 +19,7 @@ import { redact } from "../../core/redact";
 import { BaseCliRunner, MAX_STREAM_LINE_BYTES } from "../base";
 import { AGENT_ICON_IDS } from "../../shared/agentIcons";
 import type { AntigravityEvent } from "./types";
+import { runAntigravityAcpTurn, type AcpDiscoveredModel } from "./acp";
 
 // Legacy Antigravity conversation ids are UUIDs, while OpenCode uses "ses_...",
 // Hermes uses "hermes-...", and Pi uses "pi-..." or its own IDs. Used to
@@ -119,6 +120,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
   private cachedModels: string[] | null = null;
   private cachedModelsBin = "";
   protected modelLabels = new Map<string, string>();
+  private acpUnsupportedBins = new Set<string>();
 
   constructor(plugin: RunnerHost) {
     super(plugin);
@@ -126,6 +128,11 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
 
   private getConfig() {
     return this.plugin.getEngineConfig("antigravity");
+  }
+
+  override invalidateBinaryCache(): void {
+    super.invalidateBinaryCache();
+    this.acpUnsupportedBins.clear();
   }
 
   async getVersion(): Promise<string> {
@@ -356,19 +363,13 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     return args;
   }
 
-  runStream(
-    reqOrPrompt: RunRequest | string,
-    fileAttachmentsOrCb?: string[] | StreamCallbacks,
-    maybeCb?: StreamCallbacks
+  private runPrintStream(
+    req: RunRequest,
+    cb: StreamCallbacks,
+    cwd: string | undefined,
+    bin: string
   ): RunHandle {
-    const { req, cb } = this.normalizeRunArgs(
-      reqOrPrompt,
-      fileAttachmentsOrCb,
-      maybeCb
-    );
-    const cwd = req.cwd ?? this.getVaultPath() ?? undefined;
     const args = this.buildArgs({ ...req, cwd });
-    const bin = this.resolveBinaryPath(this.getConfig().binary || "agy");
     const streamState = {
       accumulatedText: "",
       reasoningParts: new Map<string, string>(),
@@ -380,6 +381,87 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
       args,
       cwd,
       (line) => this.handleLine(line, cb, streamState),
+      cb
+    );
+  }
+
+  private absorbDiscoveredAcpModels(
+    bin: string,
+    models: AcpDiscoveredModel[]
+  ): void {
+    const ids: string[] = [];
+    for (const m of models) {
+      const id = m.modelId?.trim();
+      if (!id) continue;
+      if (!ids.includes(id)) ids.push(id);
+      if (m.name?.trim()) this.modelLabels.set(id, m.name.trim());
+    }
+    if (ids.length > 0) {
+      this.cachedModels = ids;
+      this.cachedModelsBin = bin;
+    }
+  }
+
+  runStream(
+    reqOrPrompt: RunRequest | string,
+    fileAttachmentsOrCb?: string[] | StreamCallbacks,
+    maybeCb?: StreamCallbacks
+  ): RunHandle {
+    const { req, cb } = this.normalizeRunArgs(
+      reqOrPrompt,
+      fileAttachmentsOrCb,
+      maybeCb
+    );
+    const cwd = req.cwd ?? this.getVaultPath() ?? undefined;
+    const cfg = this.getConfig();
+    const bin = this.resolveBinaryPath(cfg.binary || "agy");
+
+    if (this.acpUnsupportedBins.has(bin)) {
+      return this.runPrintStream(req, cb, cwd, bin);
+    }
+
+    const s = this.plugin.settings;
+    const rawSid = req.sessionId !== undefined ? req.sessionId : s.sessionId;
+    const resumeSessionId =
+      rawSid && !/^(?:ses_|hermes-|pi-)/i.test(rawSid) ? rawSid : undefined;
+    const model = cfg.model || ANTIGRAVITY_DESCRIPTOR.defaultModel;
+    const effort = cfg.options.effort;
+    const finalPrompt = this.inlinePromptAttachments(
+      req.prompt,
+      req.fileAttachments,
+      cwd
+    );
+
+    const acpArgs = ["acp", "--stdio"];
+    if (s.autoApprove) {
+      acpArgs.push("--dangerously-skip-permissions");
+    }
+    const child = this.spawnBinary(bin, acpArgs, cwd, undefined, "pipe");
+
+    return runAntigravityAcpTurn(
+      {
+        child,
+        cwd: cwd || process.cwd(),
+        promptText: finalPrompt,
+        imageFiles: req.fileAttachments,
+        resumeSessionId,
+        modelId: model,
+        effort,
+        modelLocksEffort: isAntigravityEffortLockedModel(model || ""),
+        autoApprove: Boolean(s.autoApprove),
+        t: (text) => this.plugin.t(text),
+        extractToolTitle: (name, inp, title) =>
+          this.extractCommonToolTitle(name, inp, title),
+        parseQuestions: (inp) => this.parseCommonQuestions(inp),
+        killChild: (c, watch) => this.killProc(c, watch),
+        spawnErrorMessage: (e) => this.spawnErrorMessage(e),
+        onModelsDiscovered: (models) =>
+          this.absorbDiscoveredAcpModels(bin, models),
+        onUnsupportedAcp: () => {
+          this.acpUnsupportedBins.add(bin);
+          return this.runPrintStream(req, cb, cwd, bin);
+        },
+      },
       cb
     );
   }

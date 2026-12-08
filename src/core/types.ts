@@ -79,12 +79,32 @@ export interface UsageStats {
   month: UsageWindow;
 }
 
+export interface PermissionRequestOption {
+  optionId: string;
+  label: string;
+  kind?: "allow_once" | "allow_always" | "reject_once" | "reject_always" | string;
+}
+
+export interface PermissionRequest {
+  id: string;
+  toolName: string;
+  title: string;
+  kind?: string;
+  command?: string;
+  filePath?: string;
+  rawInput?: unknown;
+  options: PermissionRequestOption[];
+  respond: (optionId: string | null) => void;
+}
+
 export interface StreamCallbacks {
   onSession: (sessionId: string) => void;
   onText: (text: string, partId: string) => void;
   onReasoning: (text: string, partId: string) => void;
   onStep: (step: StepInfo) => void;
   onQuestion?: (questions: AgentQuestion[]) => void;
+  onPermissionRequest?: (req: PermissionRequest) => void;
+  onContextUsage?: (used: number, limit: number) => void;
   onActivity?: (activity: string) => void;
   onFinish: (info: FinishInfo) => void;
   onError: (message: string) => void;

@@ -271,7 +271,8 @@ export abstract class BaseCliRunner {
     bin: string,
     args: string[],
     cwd?: string,
-    extraEnv?: NodeJS.ProcessEnv
+    extraEnv?: NodeJS.ProcessEnv,
+    stdinMode: "ignore" | "pipe" = "ignore"
   ): ChildProcess {
     const isWin = process.platform === "win32";
     const env: NodeJS.ProcessEnv = Object.assign(
@@ -318,7 +319,7 @@ export abstract class BaseCliRunner {
       shell: false,
       windowsHide: true,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [stdinMode, "pipe", "pipe"],
     };
     const child = spawn(spawnBin, spawnArgs, options);
     this.trackProc(child);
