@@ -33,7 +33,11 @@ import {
   parseSqliteChanges,
   restrictFilePermissions,
 } from "../src/providers/base";
-import { AntigravityRunner } from "../src/providers/antigravity/runner";
+import {
+  AntigravityRunner,
+  isAntigravityEffortLockedModel,
+  parseAntigravityModelsOutput,
+} from "../src/providers/antigravity/runner";
 import { OpencodeRunner } from "../src/providers/opencode/runner";
 import { HermesRunner } from "../src/providers/hermes/runner";
 import { PiRunner } from "../src/providers/pi/runner";
@@ -1940,6 +1944,205 @@ test("Settings tab and modals use native Obsidian setHeading/setTitle APIs", () 
   const modalsSrc = readFileSync(join("src", "shared", "modals.ts"), "utf8");
   assert.equal(/createEl\(["']h[234]["']/.test(modalsSrc), false, "modals should use Modal.setTitle() and Setting.setHeading()");
   assert.ok(modalsSrc.includes("this.setTitle("));
+});
+
+test("Antigravity orchestrator models omit --effort, spinner output parses cleanly, and result.error surfaces", () => {
+  for (const orch of [
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator-argon",
+  ]) {
+    assert.equal(isAntigravityEffortLockedModel(orch), true);
+    const host = createMockHost({
+      engines: {
+        antigravity: { binary: "agy", model: orch, options: { effort: "high" } },
+      },
+    });
+    const agy = new AntigravityRunner(host);
+    const args = agy.buildArgs({ prompt: "hello", fileAttachments: [] });
+    assert.equal(args.includes("--effort"), false, `${orch} must not receive --effort`);
+    assert.equal(args[args.indexOf("--model") + 1], orch);
+  }
+
+  assert.equal(isAntigravityEffortLockedModel("custom-model"), false);
+  assert.equal(isAntigravityEffortLockedModel("gemini-4-neon-xhigh"), true);
+
+  // Spinner frames with \r and ANSI codes must not drop the first model
+  const rawModelsOut =
+    "\r\x1b[2K⠋ Fetching available models...\r⠙ Fetching available models...\r" +
+    "gemini-4-neon-high             Gemini 4 Neon (High)\n" +
+    "gemini-pro-orchestrator-neon   Orchestrator (Neon)\n";
+  const parsed = parseAntigravityModelsOutput(rawModelsOut);
+  assert.deepEqual(parsed, [
+    { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+    { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+  ]);
+
+  // result.status === ERROR must invoke onError instead of silently succeeding
+  const col = createCollector();
+  const agy = new AntigravityRunner(createMockHost());
+  agy.handleLine(
+    JSON.stringify({
+      event: "result",
+      result: {
+        status: "ERROR",
+        error: "invalid model selection: --effort is not supported",
+      },
+    }),
+    col.cb
+  );
+  assert.equal(col.errors.length, 1);
+  assert.match(col.errors[0], /--effort is not supported/);
+  assert.equal(col.finishes.length, 0);
+});
+
+test("AntigravityRunner ACP client handles interactive permissions, orchestrator set_model, and live context usage", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vault-agents-acp-"));
+  try {
+    const mockAcp = join(root, "mock-agy-acp.mjs");
+    await writeFile(
+      mockAcp,
+      [
+        "#!/usr/bin/env node",
+        "const args = process.argv.slice(2);",
+        "if (args[0] !== 'acp') process.exit(2);",
+        "let buf = '';",
+        "let sessionId = 'acp-sess-123';",
+        "let promptReqId = null;",
+        "let selectedModel = '';",
+        "function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }",
+        "process.stdin.setEncoding('utf8');",
+        "process.stdin.on('end', () => process.exit(0));",
+        "process.stdin.on('data', (chunk) => {",
+        "  buf += chunk;",
+        "  let idx;",
+        "  while ((idx = buf.indexOf('\\n')) >= 0) {",
+        "    const line = buf.slice(0, idx).trim();",
+        "    buf = buf.slice(idx + 1);",
+        "    if (!line) continue;",
+        "    const msg = JSON.parse(line);",
+        "    if (msg.method === 'initialize') {",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });",
+        "    } else if (msg.method === 'session/new' || msg.method === 'session/resume') {",
+        "      sessionId = msg.params?.sessionId || 'acp-sess-new-1';",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId, models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }] } } });",
+        "    } else if (msg.method === 'session/set_model') {",
+        "      selectedModel = msg.params.modelId;",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: {} });",
+        "    } else if (msg.method === 'session/prompt') {",
+        "      promptReqId = msg.id;",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', used: 4200, size: 1048576 } } });",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking permission...' } } } });",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc1', name: 'run_command', args: { CommandLine: 'git push --dry-run' }, status: 'pending', title: 'git push --dry-run' } } });",
+        "      send({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'tc1', name: 'run_command', rawInput: { CommandLine: 'git push --dry-run' }, title: 'git push --dry-run' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] } });",
+        "    } else if (msg.id === 'perm-1' && msg.result) {",
+        "      const chosen = msg.result.outcome?.optionId || 'cancelled';",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', name: 'run_command', status: chosen === 'allow' ? 'completed' : 'failed', rawOutput: 'decision=' + chosen } } });",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'MODEL=' + selectedModel + ' DECISION=' + chosen } } } });",
+        "      send({ jsonrpc: '2.0', id: promptReqId, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 25, thoughtTokens: 15, totalTokens: 140 } } });",
+        "    }",
+        "  }",
+        "});",
+      ].join("\n"),
+      "utf8"
+    );
+    await chmod(mockAcp, 0o755);
+
+    // 1. Interactive permission prompt when autoApprove = false
+    const hostInteractive = createMockHost({
+      autoApprove: false,
+      engines: {
+        antigravity: {
+          binary: mockAcp,
+          model: "gemini-pro-orchestrator-neon",
+          options: { effort: "high" },
+        },
+      },
+    });
+    const agyInteractive = new AntigravityRunner(hostInteractive);
+    const col1 = createCollector();
+    const permReqs: Array<{ command?: string; optionIds: string[] }> = [];
+    const ctxUpdates: Array<{ used: number; limit: number }> = [];
+
+    await new Promise<void>((resolve) => {
+      agyInteractive.runStream(
+        { prompt: "test perm", fileAttachments: [], cwd: root },
+        {
+          ...col1.cb,
+          onPermissionRequest: (req) => {
+            permReqs.push({
+              command: req.command,
+              optionIds: req.options.map((o) => o.optionId),
+            });
+            req.respond("allow");
+          },
+          onContextUsage: (used, limit) => ctxUpdates.push({ used, limit }),
+          onDone: (code) => {
+            col1.dones.push(code);
+            resolve();
+          },
+        }
+      );
+    });
+
+    assert.equal(col1.dones[0], 0);
+    assert.equal(permReqs.length, 1);
+    assert.equal(permReqs[0].command, "git push --dry-run");
+    assert.deepEqual(permReqs[0].optionIds, ["allow", "deny"]);
+    assert.deepEqual(ctxUpdates, [{ used: 4200, limit: 1048576 }]);
+    assert.equal(
+      col1.texts.at(-1)?.text,
+      "MODEL=gemini-pro-orchestrator-neon DECISION=allow"
+    );
+    assert.equal(col1.reasonings.at(-1)?.text, "Checking permission...");
+    assert.equal(col1.finishes.at(-1)?.tokens?.total, 140);
+
+    // 2. autoApprove = true auto-allows without prompting UI, and resumes existing session
+    const hostAuto = createMockHost({
+      autoApprove: true,
+      engines: {
+        antigravity: {
+          binary: mockAcp,
+          model: "gemini-pro-orchestrator-neon",
+          options: { effort: "high" },
+        },
+      },
+    });
+    const agyAuto = new AntigravityRunner(hostAuto);
+    const col2 = createCollector();
+    let uiPrompted = false;
+
+    await new Promise<void>((resolve) => {
+      agyAuto.runStream(
+        {
+          prompt: "test auto",
+          fileAttachments: [],
+          sessionId: "existing-uuid-999",
+          cwd: root,
+        },
+        {
+          ...col2.cb,
+          onPermissionRequest: () => {
+            uiPrompted = true;
+          },
+          onDone: (code) => {
+            col2.dones.push(code);
+            resolve();
+          },
+        }
+      );
+    });
+
+    assert.equal(col2.dones[0], 0);
+    assert.equal(uiPrompted, false, "autoApprove should not prompt UI");
+    assert.equal(col2.sessions[0], "existing-uuid-999");
+    assert.equal(
+      col2.texts.at(-1)?.text,
+      "MODEL=gemini-pro-orchestrator-neon DECISION=allow"
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 
