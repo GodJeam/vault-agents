@@ -3,10 +3,15 @@ import type {
   AgentQuestion,
   FinishInfo,
   HistoryAssistant,
+  PermissionRequest,
   StepInfo,
 } from "../../core/types";
 import { StepManager } from "./stepWidget";
 import { renderQuestionCard } from "./questionCard";
+import {
+  renderPermissionRequestCard,
+  type PermissionCardHandle,
+} from "./permissionCard";
 import { neutralizeRemoteMarkdown } from "./sanitize";
 import { renderAgentIcon } from "../../shared/agentIcons";
 
@@ -135,6 +140,7 @@ export class AssistantBubble {
   private reasoningTimer: number | null = null;
   private elapsedTimer: number | null = null;
   private renderChild: Component | null = null;
+  private permissionCards: PermissionCardHandle[] = [];
   private startedAtMs = Date.now();
   private isFinalized = false;
 
@@ -366,6 +372,20 @@ export class AssistantBubble {
     );
   }
 
+  addPermissionRequest(
+    req: PermissionRequest,
+    onResolved: () => void = () => {}
+  ): void {
+    const handle = renderPermissionRequestCard(
+      this.questionsEl,
+      req,
+      this.t,
+      onResolved,
+      this.onScrollRequest
+    );
+    this.permissionCards.push(handle);
+  }
+
   setFinish(info: FinishInfo): void {
     if (info.tokens) {
       this.turnInput += info.tokens.input ?? 0;
@@ -446,10 +466,18 @@ export class AssistantBubble {
       this.contentEl.addClass("hidden");
     }
     this.stepManager.finalize();
+    for (const card of this.permissionCards) {
+      card.cancel();
+    }
+    this.permissionCards = [];
   }
 
   dispose(): void {
     this.stopElapsedClock();
+    for (const card of this.permissionCards) {
+      card.cancel();
+    }
+    this.permissionCards = [];
     if (this.renderTimer !== null) {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;

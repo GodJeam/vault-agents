@@ -1228,6 +1228,7 @@ export class ChatView extends ItemView {
 
     let lastEventTime = Date.now();
     let hasQuestion = false;
+    let awaitingPermissionCount = 0;
     if (this.activityTimer !== null) clearInterval(this.activityTimer);
     this.activityTimer = window.setInterval(() => {
       if (!this.running) {
@@ -1235,6 +1236,9 @@ export class ChatView extends ItemView {
           clearInterval(this.activityTimer);
           this.activityTimer = null;
         }
+        return;
+      }
+      if (awaitingPermissionCount > 0) {
         return;
       }
       const idleSec = Math.floor((Date.now() - lastEventTime) / 1000);
@@ -1315,6 +1319,27 @@ export class ChatView extends ItemView {
           currentActivity = this.plugin.t("Waiting for your answer...");
           bubble.setActivity(currentActivity);
           bubble.addQuestions(questions);
+        },
+        onPermissionRequest: (permReq) => {
+          if (!isCurrent()) return;
+          lastEventTime = Date.now();
+          awaitingPermissionCount++;
+          currentActivity = this.plugin.t("Waiting for permission...");
+          bubble.setActivity(currentActivity, true);
+          bubble.addPermissionRequest(permReq, () => {
+            awaitingPermissionCount = Math.max(0, awaitingPermissionCount - 1);
+            lastEventTime = Date.now();
+          });
+          this.scrollToBottom();
+        },
+        onContextUsage: (used, limit) => {
+          if (!isCurrent()) return;
+          if (limit > 0) this.contextLimit = limit;
+          if (used > 0) {
+            this.contextRunInput = used;
+            this.contextUsed = Math.max(this.contextBaseInput, used);
+          }
+          this.updateContextUsage();
         },
         onFinish: (info) => {
           if (!isCurrent()) return;
