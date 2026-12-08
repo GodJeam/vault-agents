@@ -157,7 +157,7 @@ export interface PluginSettings {
 export const DEFAULT_ENGINE_CONFIGS: Record<string, EngineConfig> = {
   antigravity: {
     binary: "agy",
-    model: "gemini-3.8-flash-high",
+    model: "gemini-4-neon-high",
     options: {
       effort: "high",
     },

@@ -26,13 +26,56 @@ import type { AntigravityEvent } from "./types";
 const ANTIGRAVITY_ID_HINT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+/**
+ * Return true when an Antigravity model ID either encodes its effort in its
+ * name (e.g. `gemini-4-neon-high`) or is an orchestrator/fixed model that
+ * rejects the `--effort` CLI flag.
+ */
+export function isAntigravityEffortLockedModel(model: string): boolean {
+  const m = (model || "").trim();
+  if (!m) return false;
+  return /-(low|medium|high|xhigh|max)$/i.test(m) || /orchestrator/i.test(m);
+}
+
+/** Parse `agy models` CLI stdout (handling `\r` spinner frames and ANSI codes). */
+export function parseAntigravityModelsOutput(
+  out: string
+): Array<{ id: string; label?: string }> {
+  const entries: Array<{ id: string; label?: string }> = [];
+  const seen = new Set<string>();
+  const clean = out.replace(ANSI_ESCAPE_RE, "");
+  for (const rawLine of clean.split(/[\r\n]+/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^([a-zA-Z0-9_.-]+)(?:\s+(.+))?$/);
+    if (!match) continue;
+    const id = match[1];
+    const rest = match[2]?.trim();
+    if (
+      id === "Fetching" ||
+      id === "Usage" ||
+      id === "Available" ||
+      seen.has(id)
+    ) {
+      continue;
+    }
+    // Skip spinner/status lines like "Fetching available models..."
+    if (rest && /^available models/i.test(rest)) continue;
+    seen.add(id);
+    entries.push({ id, label: rest || undefined });
+  }
+  return entries;
+}
+
 export const ANTIGRAVITY_DESCRIPTOR: ProviderDescriptor = {
   id: "antigravity",
   displayName: "Antigravity CLI (Google AI Pro)",
   shortName: "Antigravity",
   icon: AGENT_ICON_IDS.antigravity,
   defaultBinary: "agy",
-  defaultModel: "gemini-3.8-flash-high",
+  defaultModel: "gemini-4-neon-high",
   binaryDesc:
     "Command or full path to the agy executable. Default is 'agy' or " +
     "'~/.local/bin/agy'.",
@@ -75,6 +118,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
 
   private cachedModels: string[] | null = null;
   private cachedModelsBin = "";
+  protected modelLabels = new Map<string, string>();
 
   constructor(plugin: RunnerHost) {
     super(plugin);
@@ -101,23 +145,12 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     }
     try {
       const out = await this.execCli(bin, ["models"]);
-      const models: string[] = [];
-      for (const line of out.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const match = trimmed.match(/^([a-zA-Z0-9_.-]+)\s+/);
-        if (match) {
-          const id = match[1];
-          if (id !== "Fetching" && id !== "Usage" && !models.includes(id)) {
-            models.push(id);
-          }
-        } else if (/^[a-zA-Z0-9_.-]+$/.test(trimmed)) {
-          if (trimmed !== "Fetching" && !models.includes(trimmed)) {
-            models.push(trimmed);
-          }
-        }
-      }
+      const parsed = parseAntigravityModelsOutput(out);
+      const models = parsed.map((e) => e.id);
       if (models.length > 0) {
+        for (const e of parsed) {
+          if (e.label) this.modelLabels.set(e.id, e.label);
+        }
         this.cachedModels = models;
         this.cachedModelsBin = bin;
         return models;
@@ -132,16 +165,26 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     // Default fallback models for Antigravity (Google AI Pro). Intentionally
     // not cached so a subsequent open retries dynamic discovery if CLI recovers.
     return [
-      "gemini-3.8-flash-high",
-      "gemini-3.8-flash-medium",
-      "gemini-3.8-flash-low",
+      "gemini-4-neon-high",
+      "gemini-4-neon-xhigh",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-low",
+      "gemini-4-carbon-high",
+      "gemini-4-carbon-medium",
+      "gemini-4-carbon-low",
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-xhigh",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-low",
+      "gemini-pro-orchestrator-neon",
+      "gemini-pro-orchestrator",
+      "gemini-pro-orchestrator-argon",
       "claude-opus-5-5-high",
       "claude-opus-5-5-medium",
       "claude-opus-5-5-low",
       "claude-sonnet-5-5-high",
       "claude-sonnet-5-5-medium",
       "claude-sonnet-5-5-low",
-      "gpt-oss-120b-medium",
     ];
   }
 
@@ -302,14 +345,11 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
       args.push("--model", model);
     }
 
-    // Antigravity model ids already encode the reasoning effort (e.g.
-    // "gemini-3.8-flash-low"); passing --effort as well makes the CLI reject
-    // the combination. Only send --effort for models without an effort suffix.
+    // Antigravity effort-suffixed models (e.g. "gemini-4-neon-high") and
+    // orchestrator models (e.g. "gemini-pro-orchestrator-neon") reject
+    // `--effort`. Only pass `--effort` for generic/custom models without it.
     const effort = cfg.options.effort;
-    const modelEncodesEffort = /-(low|medium|high|xhigh|max)$/i.test(
-      model || ""
-    );
-    if (!modelEncodesEffort && effort) {
+    if (!isAntigravityEffortLockedModel(model || "") && effort) {
       args.push("--effort", effort);
     }
 
@@ -485,6 +525,10 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     // 3. Result event: synchronize full final response and token usage
     if (ev.event === "result" && ev.result) {
       const res = ev.result;
+      if (res.status === "ERROR" || res.error) {
+        cb.onError(String(res.error || "Antigravity returned an error"));
+        return;
+      }
       if (typeof res.response === "string" && res.response.trim()) {
         streamState.accumulatedText = res.response;
         cb.onText(streamState.accumulatedText, "final");
@@ -493,6 +537,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
       const inputTokens = u.input_tokens ?? 0;
       const outputTokens = u.output_tokens ?? 0;
       const reasoningTokens = u.thinking_tokens ?? 0;
+      const cacheReadTokens = u.cache_read_tokens ?? 0;
       const totalTokens =
         u.total_tokens && u.total_tokens > 0
           ? u.total_tokens
@@ -503,6 +548,9 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
           input: inputTokens,
           output: outputTokens,
           reasoning: reasoningTokens,
+          ...(cacheReadTokens > 0
+            ? { cache: { read: cacheReadTokens, write: 0 } }
+            : {}),
         },
         cost: 0, // Included with Google AI Pro!
       });

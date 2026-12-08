@@ -24,10 +24,15 @@ export interface AntigravityResultUsage {
   input_tokens?: number;
   output_tokens?: number;
   thinking_tokens?: number;
+  cache_read_tokens?: number;
 }
 
 export interface AntigravityResult {
+  conversation_id?: string;
+  status?: string;
   response?: string;
+  error?: string;
+  finished_reason?: string;
   usage?: AntigravityResultUsage;
 }
 
