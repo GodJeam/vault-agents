@@ -9,6 +9,7 @@ import type {
 import type {
   EngineType,
   FinishInfo,
+  ModelCatalogEntry,
   RunHandle,
   RunRequest,
   SessionInfo,
@@ -17,6 +18,7 @@ import type {
   UsageWindow,
 } from "../../core/types";
 import { DEFAULT_ENGINE_CONFIGS } from "../../core/types";
+import { buildGenericCatalog, sortEfforts } from "../../core/modelCatalog";
 import { substitute } from "../../i18n";
 import {
   BaseCliRunner,
@@ -81,7 +83,10 @@ export class OpencodeRunner extends BaseCliRunner implements AgentProvider {
   private contextLimitCache = new Map<string, number>();
   private contextLimitFailedAt = new Map<string, number>();
   private cachedModels: string[] | null = null;
+  private cachedCatalog: ModelCatalogEntry[] | null = null;
   private cachedModelsBin = "";
+  private inflightModels: Promise<string[]> | null = null;
+  private inflightModelsBin = "";
   private cachedDbPath: string | null | undefined = undefined;
   private cachedDbBin = "";
   private cachedDbFailedAt = 0;
@@ -98,6 +103,25 @@ export class OpencodeRunner extends BaseCliRunner implements AgentProvider {
     return this.resolveBinaryPath(this.getConfig().binary || "opencode");
   }
 
+  override invalidateBinaryCache(): void {
+    super.invalidateBinaryCache();
+    this.cachedModels = null;
+    this.cachedCatalog = null;
+    this.cachedModelsBin = "";
+  }
+
+  getModelCacheKey(): string {
+    return this.getBin();
+  }
+
+  getCachedModelCatalog(): ModelCatalogEntry[] {
+    const bin = this.getBin();
+    if (this.cachedCatalog && this.cachedModelsBin === bin) {
+      return this.cachedCatalog;
+    }
+    return [];
+  }
+
   async getVersion(): Promise<string> {
     return this.fetchCliVersion(this.getBin(), "opencode");
   }
@@ -112,14 +136,106 @@ export class OpencodeRunner extends BaseCliRunner implements AgentProvider {
     ) {
       return this.cachedModels;
     }
+    if (this.inflightModels && this.inflightModelsBin === bin) {
+      return this.inflightModels;
+    }
+    const promise = this.fetchModelsInternal(bin).finally(() => {
+      if (this.inflightModels === promise) {
+        this.inflightModels = null;
+      }
+    });
+    this.inflightModels = promise;
+    this.inflightModelsBin = bin;
+    return promise;
+  }
+
+  async listModelCatalog(forceRefresh = false): Promise<ModelCatalogEntry[]> {
+    await this.listModels(forceRefresh);
+    return this.getCachedModelCatalog();
+  }
+
+  private async fetchModelsInternal(bin: string): Promise<string[]> {
+    // 1. Fast path: `opencode api GET /api/model` (~0.3s vs ~10s for `opencode models`)
+    // Also gives display names, exact context limits, and supported `#variant` efforts.
+    try {
+      const apiOut = await this.execCli(bin, ["api", "GET", "/api/model"]);
+      const parsed = JSON.parse(apiOut) as { data?: OpencodeModelInfo[] };
+      const rawList = Array.isArray(parsed.data) ? parsed.data : [];
+      const catalog: ModelCatalogEntry[] = [];
+      const ids: string[] = [];
+      const seen = new Set<string>();
+
+      for (const m of rawList) {
+        if (m.enabled === false) continue;
+        const modelID = (m.modelID || m.id || "").trim();
+        if (!modelID) continue;
+        const providerID = (m.providerID || "").trim();
+        const fullId =
+          providerID && !modelID.includes("/")
+            ? `${providerID}/${modelID}`
+            : modelID;
+        if (seen.has(fullId)) continue;
+        seen.add(fullId);
+
+        const ctx =
+          typeof m.limit?.context === "number" && m.limit.context > 0
+            ? m.limit.context
+            : undefined;
+        if (ctx) {
+          this.contextLimitCache.set(fullId, ctx);
+        }
+        const variants = Array.isArray(m.variants)
+          ? sortEfforts(
+              m.variants
+                .map((v) => (typeof v?.id === "string" ? v.id : ""))
+                .filter(Boolean)
+            )
+          : [];
+        const slashIdx = fullId.indexOf("/");
+        const group =
+          providerID || (slashIdx > 0 ? fullId.slice(0, slashIdx) : "Models");
+        const label =
+          (typeof m.name === "string" && m.name.trim()) ||
+          (slashIdx > 0 ? fullId.slice(slashIdx + 1) : fullId);
+
+        ids.push(fullId);
+        catalog.push({
+          id: fullId,
+          label,
+          group,
+          efforts: variants,
+          ...(ctx ? { contextLimit: ctx } : {}),
+        });
+      }
+
+      if (ids.length > 0) {
+        catalog.sort(
+          (a, b) =>
+            (a.group || "").localeCompare(b.group || "") ||
+            a.label.localeCompare(b.label)
+        );
+        ids.sort();
+        this.cachedModels = ids;
+        this.cachedCatalog = catalog;
+        this.cachedModelsBin = bin;
+        return ids;
+      }
+    } catch {
+      // Fall back to `opencode models` CLI when server/API is unavailable
+    }
+
     const out = await this.execCli(bin, ["models"]);
-    this.cachedModels = out
+    const models = out
       .split("\n")
       .map((l) => l.trim())
       .filter((l) => /^[a-zA-Z0-9_.:/+-]+$/.test(l))
       .sort();
+    this.cachedModels = models;
+    this.cachedCatalog = buildGenericCatalog(models, {
+      contextLimits: this.contextLimitCache,
+    });
     this.cachedModelsBin = bin;
-    return this.cachedModels;
+    return models;
   }
 
   async listSessions(): Promise<SessionInfo[]> {

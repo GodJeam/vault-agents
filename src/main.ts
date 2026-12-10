@@ -17,8 +17,10 @@ import {
   type EngineConfig,
   type HistoryMap,
   type HistoryMessage,
+  type ModelCatalogEntry,
   type PluginSettings,
 } from "./core/types";
+import { MODEL_CACHE_TTL_MS } from "./core/modelCatalog";
 import { VaultAgentsSettingTab } from "./features/settings/settingsTab";
 import { registerAgentIcons } from "./shared/agentIcons";
 import { translate, type TranslatableText } from "./i18n";
@@ -348,5 +350,48 @@ export default class VaultAgentsPlugin extends Plugin implements RunnerHost {
     if (this.saveTimer !== null) {
       await this.flushSave();
     }
+  }
+
+  /**
+   * Return the best synchronously available model catalog for `provider`:
+   * 1) in-memory live catalog, 2) persisted disk cache (with TTL check),
+   * 3) provider static fallback.
+   */
+  getCatalogSnapshot(provider: AgentProvider): {
+    entries: ModelCatalogEntry[];
+    isFresh: boolean;
+  } {
+    const live = provider.getCachedModelCatalog?.() ?? [];
+    if (live.length > 0) {
+      return { entries: live, isFresh: true };
+    }
+    const key = provider.getModelCacheKey?.() ?? "";
+    const persisted = this.settings.modelCache?.[provider.id];
+    if (
+      persisted &&
+      persisted.entries.length > 0 &&
+      (!key || persisted.key === key)
+    ) {
+      const isFresh =
+        persisted.fetchedAt > 0 &&
+        Date.now() - persisted.fetchedAt < MODEL_CACHE_TTL_MS;
+      return { entries: persisted.entries, isFresh };
+    }
+    const fallback = provider.getFallbackModelCatalog?.() ?? [];
+    return { entries: fallback, isFresh: false };
+  }
+
+  saveModelCatalog(
+    provider: AgentProvider,
+    entries: ModelCatalogEntry[]
+  ): void {
+    if (entries.length === 0) return;
+    if (!this.settings.modelCache) this.settings.modelCache = {};
+    this.settings.modelCache[provider.id] = {
+      key: provider.getModelCacheKey?.() ?? "",
+      entries,
+      fetchedAt: Date.now(),
+    };
+    this.scheduleSaveSettings(false);
   }
 }

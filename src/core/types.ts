@@ -142,6 +142,27 @@ export interface PromptTemplate {
   text: string;
 }
 
+export interface ModelCatalogEntry {
+  /** Base model identifier (without Antigravity effort suffix or OpenCode `#variant`). */
+  id: string;
+  /** Human-readable model name (e.g. "Gemini 4 Neon", "Orchestrator (Neon)"). */
+  label: string;
+  /** Optional display group or vendor (e.g. "Models", "Orchestrators", "opencode-go"). */
+  group?: string;
+  /** Supported effort/variant levels in display order; empty means no effort selector. */
+  efforts?: string[];
+  /** Optional context window size in tokens. */
+  contextLimit?: number;
+  /** Optional map from effort key -> raw CLI model ID (for effort-suffixed models). */
+  effortModelIds?: Record<string, string>;
+}
+
+export interface CachedModelCatalog {
+  key: string;
+  entries: ModelCatalogEntry[];
+  fetchedAt: number;
+}
+
 export interface PluginSettings {
   language: Language;
   engine: EngineType;
@@ -158,6 +179,8 @@ export interface PluginSettings {
   sessionId: string;
   sessionEngines?: Record<string, EngineType>;
   sessionTitles?: Record<string, string>;
+  /** Persisted per-engine model catalogs for instant picker opening. */
+  modelCache?: Record<string, CachedModelCatalog>;
   pinned: string[];
   prompts: PromptTemplate[];
   /** Automatically summarize and prepare a new session when context saturates. */
@@ -231,6 +254,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   sessionId: "",
   sessionEngines: {},
   sessionTitles: {},
+  modelCache: {},
   pinned: [],
   prompts: [],
   autoContinueOnLimit: true,
@@ -360,6 +384,52 @@ function sanitizeTokens(
   return { total, input, output, reasoning, cache };
 }
 
+function asModelCache(v: unknown): Record<string, CachedModelCatalog> {
+  if (!isRecord(v)) return {};
+  const out: Record<string, CachedModelCatalog> = {};
+  for (const [engineId, rawEntry] of Object.entries(v)) {
+    if (!engineId || !isRecord(rawEntry)) continue;
+    const key = typeof rawEntry.key === "string" ? rawEntry.key : "";
+    const fetchedAt =
+      typeof rawEntry.fetchedAt === "number" && Number.isFinite(rawEntry.fetchedAt)
+        ? rawEntry.fetchedAt
+        : 0;
+    if (!Array.isArray(rawEntry.entries)) continue;
+    const entries: ModelCatalogEntry[] = [];
+    for (const item of rawEntry.entries.slice(0, 500)) {
+      if (!isRecord(item)) continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      const label = typeof item.label === "string" ? item.label.trim() : "";
+      if (!id) continue;
+      const entry: ModelCatalogEntry = { id, label: label || id };
+      if (typeof item.group === "string" && item.group.trim()) {
+        entry.group = item.group.trim();
+      }
+      if (Array.isArray(item.efforts)) {
+        entry.efforts = item.efforts
+          .filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+          .map((e) => e.trim());
+      }
+      if (
+        typeof item.contextLimit === "number" &&
+        Number.isFinite(item.contextLimit) &&
+        item.contextLimit > 0
+      ) {
+        entry.contextLimit = Math.round(item.contextLimit);
+      }
+      if (isRecord(item.effortModelIds)) {
+        const map = asStringRecord(item.effortModelIds);
+        if (Object.keys(map).length > 0) entry.effortModelIds = map;
+      }
+      entries.push(entry);
+    }
+    if (entries.length > 0) {
+      out[engineId] = { key, entries, fetchedAt };
+    }
+  }
+  return out;
+}
+
 function sanitizeHistory(value: unknown): HistoryMap {
   const out: HistoryMap = {};
   if (!isRecord(value)) return out;
@@ -457,6 +527,7 @@ export function migrateSettings(
     engines: createDefaultEnginesMap(),
     sessionEngines: {},
     sessionTitles: {},
+    modelCache: {},
     pinned: [],
     prompts: [],
   };
@@ -482,6 +553,7 @@ export function migrateSettings(
     typeof data.sessionId === "string" ? data.sessionId.trim() : "";
   base.sessionEngines = asStringRecord(data.sessionEngines);
   base.sessionTitles = asStringRecord(data.sessionTitles);
+  base.modelCache = asModelCache(data.modelCache);
   base.pinned = asStringArray(data.pinned);
   base.prompts = asPrompts(data.prompts);
   base.autoContinueOnLimit = asBool(

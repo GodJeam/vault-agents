@@ -3,6 +3,7 @@ import type {
   EngineType,
   HistoryMap,
   HistoryMessage,
+  ModelCatalogEntry,
   PluginSettings,
   RunHandle,
   RunRequest,
@@ -96,6 +97,18 @@ export interface AgentProvider {
 
   /** List available models */
   listModels(forceRefresh?: boolean): Promise<string[]>;
+
+  /** Return structured base models with labels, groups, context limits, and supported efforts */
+  listModelCatalog?(forceRefresh?: boolean): Promise<ModelCatalogEntry[]>;
+
+  /** Synchronous in-memory catalog from the current session (empty if not fetched yet) */
+  getCachedModelCatalog?(): ModelCatalogEntry[];
+
+  /** Static fallback catalog used for instant rendering before the first live CLI fetch */
+  getFallbackModelCatalog?(): ModelCatalogEntry[];
+
+  /** Cache key identifying the binary/provider configuration behind cached models */
+  getModelCacheKey?(): string;
 
   /** List existing sessions for this engine */
   listSessions(): Promise<SessionInfo[]>;

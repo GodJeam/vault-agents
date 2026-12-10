@@ -9,12 +9,14 @@ import type {
 } from "../../core/provider";
 import type {
   EngineType,
+  ModelCatalogEntry,
   RunHandle,
   RunRequest,
   SessionInfo,
   StreamCallbacks,
   UsageStats,
 } from "../../core/types";
+import { buildGenericCatalog } from "../../core/modelCatalog";
 import { substitute } from "../../i18n";
 import { BaseCliRunner, MAX_STREAM_LINE_BYTES } from "../base";
 import { AGENT_ICON_IDS } from "../../shared/agentIcons";
@@ -80,7 +82,10 @@ export class HermesRunner extends BaseCliRunner implements AgentProvider {
   readonly included = false;
 
   private cachedModels: string[] | null = null;
+  private cachedCatalog: ModelCatalogEntry[] | null = null;
   private cachedModelsKey: string | null = null;
+  private inflightModels: Promise<string[]> | null = null;
+  private inflightModelsKey = "";
   private contextLimits = new Map<string, number>();
   private contextLimitFailedAt = new Map<string, number>();
   private resolvedPythonCache = new Map<
@@ -212,6 +217,26 @@ export class HermesRunner extends BaseCliRunner implements AgentProvider {
     }
   }
 
+  override invalidateBinaryCache(): void {
+    super.invalidateBinaryCache();
+    this.cachedModels = null;
+    this.cachedCatalog = null;
+    this.cachedModelsKey = null;
+  }
+
+  getModelCacheKey(): string {
+    const bin = this.getBin();
+    const requestedProvider = this.getConfig().options.provider?.trim() || "";
+    return `${bin}\0${requestedProvider}`;
+  }
+
+  getCachedModelCatalog(): ModelCatalogEntry[] {
+    if (this.cachedCatalog && this.cachedModelsKey === this.getModelCacheKey()) {
+      return this.cachedCatalog;
+    }
+    return [];
+  }
+
   async getVersion(): Promise<string> {
     return this.fetchCliVersion(this.getBin(), "hermes");
   }
@@ -228,6 +253,35 @@ export class HermesRunner extends BaseCliRunner implements AgentProvider {
     ) {
       return this.cachedModels;
     }
+    if (this.inflightModels && this.inflightModelsKey === cacheKey) {
+      return this.inflightModels;
+    }
+    const promise = this.fetchModelsInternal(
+      bin,
+      requestedProvider,
+      cacheKey,
+      forceRefresh
+    ).finally(() => {
+      if (this.inflightModels === promise) {
+        this.inflightModels = null;
+      }
+    });
+    this.inflightModels = promise;
+    this.inflightModelsKey = cacheKey;
+    return promise;
+  }
+
+  async listModelCatalog(forceRefresh = false): Promise<ModelCatalogEntry[]> {
+    await this.listModels(forceRefresh);
+    return this.getCachedModelCatalog();
+  }
+
+  private async fetchModelsInternal(
+    bin: string,
+    requestedProvider: string,
+    cacheKey: string,
+    forceRefresh: boolean
+  ): Promise<string[]> {
     const seen = new Set<string>();
     const addModel = (m: string) => {
       const clean = m.trim();
@@ -361,7 +415,12 @@ print(json.dumps({"models": models}))
       }
     }
 
-    this.cachedModels = Array.from(seen);
+    const models = Array.from(seen);
+    this.cachedModels = models;
+    this.cachedCatalog = buildGenericCatalog(models, {
+      defaultEfforts: ["low", "medium", "high"],
+      contextLimits: this.contextLimits,
+    });
     this.cachedModelsKey = cacheKey;
     return this.cachedModels;
   }

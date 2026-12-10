@@ -8,12 +8,14 @@ import type {
 } from "../../core/provider";
 import type {
   EngineType,
+  ModelCatalogEntry,
   RunHandle,
   RunRequest,
   SessionInfo,
   StreamCallbacks,
   UsageStats,
 } from "../../core/types";
+import { groupAntigravityCatalog } from "../../core/modelCatalog";
 import { substitute } from "../../i18n";
 import { redact } from "../../core/redact";
 import { BaseCliRunner, MAX_STREAM_LINE_BYTES } from "../base";
@@ -109,6 +111,29 @@ export const ANTIGRAVITY_DESCRIPTOR: ProviderDescriptor = {
   ],
 };
 
+const FALLBACK_ANTIGRAVITY_MODELS: Array<{ id: string; label: string }> = [
+  { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+  { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+  { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+  { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+  { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+  { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+  { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" },
+  { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+  { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)" },
+  { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+  { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
+  { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+  { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+  { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)" },
+  { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+  { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+  { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
+  { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+  { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" },
+];
+
 export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
   readonly descriptor = ANTIGRAVITY_DESCRIPTOR;
   readonly id: EngineType = "antigravity";
@@ -118,7 +143,10 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
   readonly costNote = "Google AI Pro";
 
   private cachedModels: string[] | null = null;
+  private cachedCatalog: ModelCatalogEntry[] | null = null;
   private cachedModelsBin = "";
+  private inflightModels: Promise<string[]> | null = null;
+  private inflightModelsBin = "";
   protected modelLabels = new Map<string, string>();
   private acpUnsupportedBins = new Set<string>();
 
@@ -133,6 +161,37 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
   override invalidateBinaryCache(): void {
     super.invalidateBinaryCache();
     this.acpUnsupportedBins.clear();
+    this.cachedModels = null;
+    this.cachedCatalog = null;
+    this.cachedModelsBin = "";
+  }
+
+  getModelCacheKey(): string {
+    return this.resolveBinaryPath(this.getConfig().binary || "agy");
+  }
+
+  private buildCatalogFromRaw(
+    rawEntries: Array<{ id: string; label?: string }>
+  ): ModelCatalogEntry[] {
+    return groupAntigravityCatalog(
+      rawEntries.map((e) => ({
+        id: e.id,
+        label: e.label || this.modelLabels.get(e.id),
+        contextLimit: this.estimateModelContextLimit(e.id, 128_000),
+      }))
+    );
+  }
+
+  getCachedModelCatalog(): ModelCatalogEntry[] {
+    const bin = this.getModelCacheKey();
+    if (this.cachedCatalog && this.cachedModelsBin === bin) {
+      return this.cachedCatalog;
+    }
+    return [];
+  }
+
+  getFallbackModelCatalog(): ModelCatalogEntry[] {
+    return this.buildCatalogFromRaw(FALLBACK_ANTIGRAVITY_MODELS);
   }
 
   async getVersion(): Promise<string> {
@@ -150,6 +209,26 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     ) {
       return this.cachedModels;
     }
+    if (this.inflightModels && this.inflightModelsBin === bin) {
+      return this.inflightModels;
+    }
+    const promise = this.fetchModelsInternal(bin).finally(() => {
+      if (this.inflightModels === promise) {
+        this.inflightModels = null;
+      }
+    });
+    this.inflightModels = promise;
+    this.inflightModelsBin = bin;
+    return promise;
+  }
+
+  async listModelCatalog(forceRefresh = false): Promise<ModelCatalogEntry[]> {
+    await this.listModels(forceRefresh);
+    const live = this.getCachedModelCatalog();
+    return live.length > 0 ? live : this.getFallbackModelCatalog();
+  }
+
+  private async fetchModelsInternal(bin: string): Promise<string[]> {
     try {
       const out = await this.execCli(bin, ["models"]);
       const parsed = parseAntigravityModelsOutput(out);
@@ -159,6 +238,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
           if (e.label) this.modelLabels.set(e.id, e.label);
         }
         this.cachedModels = models;
+        this.cachedCatalog = this.buildCatalogFromRaw(parsed);
         this.cachedModelsBin = bin;
         return models;
       }
@@ -171,28 +251,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
 
     // Default fallback models for Antigravity (Google AI Pro). Intentionally
     // not cached so a subsequent open retries dynamic discovery if CLI recovers.
-    return [
-      "gemini-4-neon-high",
-      "gemini-4-neon-xhigh",
-      "gemini-4-neon-medium",
-      "gemini-4-neon-low",
-      "gemini-4-carbon-high",
-      "gemini-4-carbon-medium",
-      "gemini-4-carbon-low",
-      "gemini-4-hydrogen-high",
-      "gemini-4-hydrogen-xhigh",
-      "gemini-4-hydrogen-medium",
-      "gemini-4-hydrogen-low",
-      "gemini-pro-orchestrator-neon",
-      "gemini-pro-orchestrator",
-      "gemini-pro-orchestrator-argon",
-      "claude-opus-5-5-high",
-      "claude-opus-5-5-medium",
-      "claude-opus-5-5-low",
-      "claude-sonnet-5-5-high",
-      "claude-sonnet-5-5-medium",
-      "claude-sonnet-5-5-low",
-    ];
+    return FALLBACK_ANTIGRAVITY_MODELS.map((m) => m.id);
   }
 
   async listSessions(): Promise<SessionInfo[]> {
@@ -389,15 +448,19 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     bin: string,
     models: AcpDiscoveredModel[]
   ): void {
-    const ids: string[] = [];
+    const rawEntries: Array<{ id: string; label?: string }> = [];
+    const seen = new Set<string>();
     for (const m of models) {
       const id = m.modelId?.trim();
-      if (!id) continue;
-      if (!ids.includes(id)) ids.push(id);
-      if (m.name?.trim()) this.modelLabels.set(id, m.name.trim());
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const label = m.name?.trim();
+      if (label) this.modelLabels.set(id, label);
+      rawEntries.push({ id, label });
     }
-    if (ids.length > 0) {
-      this.cachedModels = ids;
+    if (rawEntries.length > 0) {
+      this.cachedModels = rawEntries.map((e) => e.id);
+      this.cachedCatalog = this.buildCatalogFromRaw(rawEntries);
       this.cachedModelsBin = bin;
     }
   }

@@ -39,6 +39,9 @@ export interface OpencodeModelInfo {
   id?: string;
   modelID?: string;
   providerID?: string;
+  name?: string;
+  enabled?: boolean;
+  variants?: Array<{ id?: string }>;
   limit?: { context?: number; output?: number };
 }
 
