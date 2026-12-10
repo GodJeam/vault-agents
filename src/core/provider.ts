@@ -23,6 +23,27 @@ export interface ProviderOptionDescriptor {
   default: string;
 }
 
+export interface ProviderEffortConfig {
+  /**
+   * How effort/thinking levels are persisted and encoded for this provider:
+   * - `model-suffix`: appended to model IDs (e.g. `gemini-4-neon-high`) and mirrored to `options[optionKey]`
+   * - `hash-variant`: appended after `#` (e.g. `provider/model#high`)
+   * - `option`: stored solely in `options[optionKey]` (e.g. `thinking`, `reasoning`)
+   * - `none`: effort selector disabled
+   */
+  mode: "model-suffix" | "hash-variant" | "option" | "none";
+  /** Engine config option key storing the effort value (for `option` and `model-suffix`). */
+  optionKey?: string;
+  /** Preferred default effort when choosing a model without an explicit effort. */
+  defaultEffort?: string;
+  /** Fallback effort choices when the catalog entry does not specify per-model efforts. */
+  defaultEfforts?: string[];
+  /** Models matching this pattern lock/hide effort selection (e.g. orchestrators). */
+  lockedModelPattern?: RegExp;
+  /** When true, an empty `entry.efforts` array explicitly disables effort for that model. */
+  respectEmptyCatalogEfforts?: boolean;
+}
+
 export interface ProviderDescriptor {
   /** Unique engine identifier (e.g. 'antigravity', 'opencode') */
   id: EngineType;
@@ -50,6 +71,8 @@ export interface ProviderDescriptor {
   supportsUsageStats: boolean;
   /** Whether the provider supports database attachment self-cleanup */
   supportsDbCleanup?: boolean;
+  /** Declarative strategy controlling how Model and Effort selectors interact */
+  effortConfig?: ProviderEffortConfig;
   /** Engine-specific configuration fields rendered dynamically in Settings */
   options: ProviderOptionDescriptor[];
 }

@@ -36,6 +36,12 @@ export const PI_DESCRIPTOR: ProviderDescriptor = {
   supportsSessions: "local-db",
   supportsUsageStats: true,
   supportsDbCleanup: false,
+  effortConfig: {
+    mode: "option",
+    optionKey: "thinking",
+    defaultEfforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
+    respectEmptyCatalogEfforts: true,
+  },
   options: [
     {
       key: "provider",

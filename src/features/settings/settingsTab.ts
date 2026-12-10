@@ -132,7 +132,8 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
       activeDesc.id,
       activeCfg,
       activeDesc.defaultModel,
-      catalogSnapshot
+      catalogSnapshot,
+      activeDesc.effortConfig
     );
     const curModel = activeModelState.rawModelId;
     const defaultLabel = substitute(
@@ -190,16 +191,22 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
           }
           dd.setValue(activeCfg.options[opt.key] || opt.default);
           dd.onChange(async (val) => {
-            if (activeDesc.id === "antigravity" && opt.key === "effort") {
+            if (
+              activeDesc.effortConfig?.optionKey &&
+              opt.key === activeDesc.effortConfig.optionKey
+            ) {
               applyEffortChoice(
                 activeDesc.id,
                 activeCfg,
                 activeDesc.defaultModel,
                 val,
-                catalogSnapshot
+                catalogSnapshot,
+                activeDesc.effortConfig
               );
               await this.plugin.saveSettings();
-              this.display();
+              if (activeDesc.effortConfig.mode === "model-suffix") {
+                this.display();
+              }
               return;
             }
             activeCfg.options[opt.key] = val;
@@ -697,7 +704,12 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
         efforts: item.efforts,
         contextLimit: item.contextLimit,
       };
-      const applied = applyBaseModelChoice(provider.id, cfg, entry);
+      const applied = applyBaseModelChoice(
+        provider.id,
+        cfg,
+        entry,
+        provider.descriptor.effortConfig
+      );
       await this.plugin.saveSettings();
       this.display();
       const shownModel = item.label || item.id;

@@ -91,6 +91,13 @@ export const ANTIGRAVITY_DESCRIPTOR: ProviderDescriptor = {
   supportsSessions: "local-db",
   supportsUsageStats: true,
   supportsDbCleanup: false,
+  effortConfig: {
+    mode: "model-suffix",
+    optionKey: "effort",
+    defaultEffort: "high",
+    defaultEfforts: ["low", "medium", "high", "xhigh", "max"],
+    lockedModelPattern: /orchestrator/i,
+  },
   options: [
     {
       key: "effort",

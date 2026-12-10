@@ -54,6 +54,9 @@ export const OPENCODE_DESCRIPTOR: ProviderDescriptor = {
   supportsSessions: "api",
   supportsUsageStats: true,
   supportsDbCleanup: true,
+  effortConfig: {
+    mode: "hash-variant",
+  },
   options: [
     {
       key: "agent",

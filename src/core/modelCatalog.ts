@@ -1,8 +1,48 @@
+import type { ProviderEffortConfig } from "./provider";
 import type {
   EngineConfig,
   EngineType,
   ModelCatalogEntry,
 } from "./types";
+
+const BUILTIN_EFFORT_CONFIGS: Record<string, ProviderEffortConfig> = {
+  antigravity: {
+    mode: "model-suffix",
+    optionKey: "effort",
+    defaultEffort: "high",
+    defaultEfforts: ["low", "medium", "high", "xhigh", "max"],
+    lockedModelPattern: /orchestrator/i,
+  },
+  opencode: {
+    mode: "hash-variant",
+  },
+  hermes: {
+    mode: "option",
+    optionKey: "reasoning",
+    defaultEfforts: ["low", "medium", "high"],
+  },
+  pi: {
+    mode: "option",
+    optionKey: "thinking",
+    defaultEfforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
+    respectEmptyCatalogEfforts: true,
+  },
+};
+
+export function resolveEffortConfig(
+  engine: EngineType,
+  explicit?: ProviderEffortConfig
+): ProviderEffortConfig {
+  if (explicit) return explicit;
+  return (
+    BUILTIN_EFFORT_CONFIGS[engine] ?? {
+      mode: "option",
+      optionKey: "thinking",
+      defaultEfforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
+      respectEmptyCatalogEfforts: true,
+    }
+  );
+}
 
 export const MODEL_CACHE_TTL_MS = 6 * 3600 * 1000;
 
@@ -244,13 +284,24 @@ export function resolveActiveModelState(
   engine: EngineType,
   cfg: EngineConfig,
   defaultModel: string,
-  catalog: ModelCatalogEntry[]
+  catalog: ModelCatalogEntry[],
+  effortConfig?: ProviderEffortConfig
 ): ActiveModelState {
   const rawModelId = (cfg.model || defaultModel || "").trim();
+  const strategy = resolveEffortConfig(engine, effortConfig);
 
-  if (engine === "antigravity") {
-    const isOrch = /orchestrator/i.test(rawModelId);
-    const suffixMatch = !isOrch ? rawModelId.match(EFFORT_SUFFIX_RE) : null;
+  if (strategy.mode === "model-suffix") {
+    const optionKey = strategy.optionKey || "effort";
+    const defaultEff = strategy.defaultEffort || "high";
+    const fallbackEfforts = strategy.defaultEfforts ?? [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ];
+    const isLocked = Boolean(strategy.lockedModelPattern?.test(rawModelId));
+    const suffixMatch = !isLocked ? rawModelId.match(EFFORT_SUFFIX_RE) : null;
     const baseId = suffixMatch ? suffixMatch[1] : rawModelId;
     const encodedEffort = suffixMatch ? suffixMatch[2].toLowerCase() : "";
 
@@ -267,7 +318,7 @@ export function resolveActiveModelState(
     const displayLabel =
       entry?.label || (baseId ? prettifyModelId(baseId) : "");
 
-    if (isOrch || (entry && entry.efforts && entry.efforts.length === 0)) {
+    if (isLocked || (entry && entry.efforts && entry.efforts.length === 0)) {
       return {
         rawModelId,
         baseId: entry?.id || baseId,
@@ -284,7 +335,7 @@ export function resolveActiveModelState(
     if (entry && entry.efforts && entry.efforts.length > 0) {
       const eff =
         encodedEffort ||
-        pickBestEffort(cfg.options.effort || "high", entry.efforts);
+        pickBestEffort(cfg.options[optionKey] || defaultEff, entry.efforts);
       return {
         rawModelId,
         baseId: entry.id,
@@ -316,14 +367,14 @@ export function resolveActiveModelState(
       baseId,
       displayLabel,
       vendor: "",
-      effort: (cfg.options.effort || "").toLowerCase(),
-      availableEfforts: ["low", "medium", "high", "xhigh", "max"],
+      effort: (cfg.options[optionKey] || "").toLowerCase(),
+      availableEfforts: fallbackEfforts,
       allowDefaultEffort: true,
       supportsEffort: Boolean(baseId),
     };
   }
 
-  if (engine === "opencode") {
+  if (strategy.mode === "hash-variant") {
     const hashIdx = rawModelId.indexOf("#");
     const baseId = hashIdx >= 0 ? rawModelId.slice(0, hashIdx) : rawModelId;
     const variant = hashIdx >= 0 ? rawModelId.slice(hashIdx + 1) : "";
@@ -346,44 +397,44 @@ export function resolveActiveModelState(
     };
   }
 
-  if (engine === "hermes") {
-    const entry = catalog.find((e) => e.id === rawModelId);
-    const slashIdx = rawModelId.indexOf("/");
-    const vendor = slashIdx > 0 ? rawModelId.slice(0, slashIdx) : "";
-    const shortId = slashIdx > 0 ? rawModelId.slice(slashIdx + 1) : rawModelId;
+  const entry = catalog.find((e) => e.id === rawModelId);
+  const slashIdx = rawModelId.indexOf("/");
+  const vendor = slashIdx > 0 ? rawModelId.slice(0, slashIdx) : "";
+  const shortId = slashIdx > 0 ? rawModelId.slice(slashIdx + 1) : rawModelId;
+
+  if (strategy.mode === "none") {
     return {
       rawModelId,
       baseId: rawModelId,
       displayLabel: entry?.label || shortId,
       vendor,
-      effort: (cfg.options.reasoning || "").toLowerCase(),
-      availableEfforts: ["low", "medium", "high"],
-      allowDefaultEffort: true,
-      supportsEffort: true,
+      effort: "",
+      availableEfforts: [],
+      allowDefaultEffort: false,
+      supportsEffort: false,
       contextLimit: entry?.contextLimit,
     };
   }
 
-  // Pi (or custom engines with thinking option)
-  const entry = catalog.find((e) => e.id === rawModelId);
-  const slashIdx = rawModelId.indexOf("/");
-  const vendor = slashIdx > 0 ? rawModelId.slice(0, slashIdx) : "";
-  const shortId = slashIdx > 0 ? rawModelId.slice(slashIdx + 1) : rawModelId;
+  const optionKey = strategy.optionKey || "thinking";
   const explicitlyDisabled = Boolean(
-    entry && entry.efforts && entry.efforts.length === 0
+    strategy.respectEmptyCatalogEfforts &&
+      entry &&
+      entry.efforts &&
+      entry.efforts.length === 0
   );
   const availableEfforts = explicitlyDisabled
     ? []
     : entry?.efforts && entry.efforts.length > 0
       ? entry.efforts
-      : ["off", "minimal", "low", "medium", "high", "xhigh"];
+      : strategy.defaultEfforts ?? [];
 
   return {
     rawModelId,
     baseId: rawModelId,
     displayLabel: entry?.label || shortId,
     vendor,
-    effort: (cfg.options.thinking || "").toLowerCase(),
+    effort: (cfg.options[optionKey] || "").toLowerCase(),
     availableEfforts,
     allowDefaultEffort: true,
     supportsEffort: availableEfforts.length > 0,
@@ -399,19 +450,24 @@ export function resolveActiveModelState(
 export function applyBaseModelChoice(
   engine: EngineType,
   cfg: EngineConfig,
-  entry: ModelCatalogEntry
+  entry: ModelCatalogEntry,
+  effortConfig?: ProviderEffortConfig
 ): { rawModelId: string; effort: string } {
   if (!entry.id) {
     cfg.model = "";
     return { rawModelId: "", effort: "" };
   }
 
-  if (engine === "antigravity") {
+  const strategy = resolveEffortConfig(engine, effortConfig);
+
+  if (strategy.mode === "model-suffix") {
+    const optionKey = strategy.optionKey || "effort";
+    const defaultEff = strategy.defaultEffort || "high";
     const prevMatch = (cfg.model || "").match(EFFORT_SUFFIX_RE);
     const prevEffort =
       (prevMatch ? prevMatch[2].toLowerCase() : "") ||
-      (cfg.options.effort || "").toLowerCase() ||
-      "high";
+      (cfg.options[optionKey] || "").toLowerCase() ||
+      defaultEff;
 
     const efforts = entry.efforts ?? [];
     if (efforts.length === 0) {
@@ -422,11 +478,11 @@ export function applyBaseModelChoice(
     const fullId =
       entry.effortModelIds?.[chosenEffort] || `${entry.id}-${chosenEffort}`;
     cfg.model = fullId;
-    cfg.options.effort = chosenEffort;
+    cfg.options[optionKey] = chosenEffort;
     return { rawModelId: fullId, effort: chosenEffort };
   }
 
-  if (engine === "opencode") {
+  if (strategy.mode === "hash-variant") {
     const hashIdx = (cfg.model || "").indexOf("#");
     const prevVariant = hashIdx >= 0 ? cfg.model.slice(hashIdx + 1) : "";
     const keepVariant =
@@ -437,11 +493,11 @@ export function applyBaseModelChoice(
   }
 
   cfg.model = entry.id;
-  const effort =
-    engine === "hermes"
-      ? cfg.options.reasoning || ""
-      : cfg.options.thinking || "";
-  return { rawModelId: entry.id, effort };
+  if (strategy.mode === "none") {
+    return { rawModelId: entry.id, effort: "" };
+  }
+  const optionKey = strategy.optionKey || "thinking";
+  return { rawModelId: entry.id, effort: cfg.options[optionKey] || "" };
 }
 
 /**
@@ -452,18 +508,27 @@ export function applyEffortChoice(
   cfg: EngineConfig,
   defaultModel: string,
   newEffort: string,
-  catalog: ModelCatalogEntry[]
+  catalog: ModelCatalogEntry[],
+  effortConfig?: ProviderEffortConfig
 ): void {
   const cleanEffort = (newEffort || "").trim();
-  const state = resolveActiveModelState(engine, cfg, defaultModel, catalog);
+  const strategy = resolveEffortConfig(engine, effortConfig);
+  const state = resolveActiveModelState(
+    engine,
+    cfg,
+    defaultModel,
+    catalog,
+    strategy
+  );
 
-  if (engine === "antigravity") {
+  if (strategy.mode === "model-suffix") {
     if (!state.supportsEffort) return;
+    const optionKey = strategy.optionKey || "effort";
     const entry = catalog.find((e) => e.id === state.baseId);
-    cfg.options.effort = cleanEffort;
+    cfg.options[optionKey] = cleanEffort;
     if (entry && entry.efforts && entry.efforts.length > 0 && cleanEffort) {
       const clamped = pickBestEffort(cleanEffort, entry.efforts);
-      cfg.options.effort = clamped;
+      cfg.options[optionKey] = clamped;
       cfg.model =
         entry.effortModelIds?.[clamped] || `${entry.id}-${clamped}`;
     } else if (EFFORT_SUFFIX_RE.test(state.rawModelId) && cleanEffort) {
@@ -472,16 +537,14 @@ export function applyEffortChoice(
     return;
   }
 
-  if (engine === "opencode") {
+  if (strategy.mode === "hash-variant") {
     if (!state.baseId) return;
     cfg.model = cleanEffort ? `${state.baseId}#${cleanEffort}` : state.baseId;
     return;
   }
 
-  if (engine === "hermes") {
-    cfg.options.reasoning = cleanEffort;
-    return;
+  if (strategy.mode === "option") {
+    const optionKey = strategy.optionKey || "thinking";
+    cfg.options[optionKey] = cleanEffort;
   }
-
-  cfg.options.thinking = cleanEffort;
 }

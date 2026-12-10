@@ -890,7 +890,8 @@ export class ChatView extends ItemView {
       engine,
       cfg,
       provider?.descriptor.defaultModel || "",
-      catalog
+      catalog,
+      provider?.descriptor.effortConfig
     );
 
     if (this.agentBtn) {
@@ -971,7 +972,8 @@ export class ChatView extends ItemView {
       engine,
       cfg,
       provider.descriptor.defaultModel,
-      catalog
+      catalog,
+      provider.descriptor.effortConfig
     );
     if (!state.supportsEffort) return;
 
@@ -984,7 +986,8 @@ export class ChatView extends ItemView {
         cfg,
         provider.descriptor.defaultModel,
         effortValue,
-        catalog
+        catalog,
+        provider.descriptor.effortConfig
       );
       void this.plugin.saveSettings();
       this.updateModelBtn();
@@ -1080,7 +1083,12 @@ export class ChatView extends ItemView {
         efforts: item.efforts,
         contextLimit: item.contextLimit,
       };
-      const applied = applyBaseModelChoice(activeEngine, cfg, entry);
+      const applied = applyBaseModelChoice(
+        activeEngine,
+        cfg,
+        entry,
+        provider.descriptor.effortConfig
+      );
       if (this.viewSession) {
         if (!this.plugin.settings.sessionEngines) {
           this.plugin.settings.sessionEngines = {};

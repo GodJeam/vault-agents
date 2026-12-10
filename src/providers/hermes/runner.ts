@@ -39,6 +39,11 @@ export const HERMES_DESCRIPTOR: ProviderDescriptor = {
   supportsSessions: "local-db",
   supportsUsageStats: true,
   supportsDbCleanup: false,
+  effortConfig: {
+    mode: "option",
+    optionKey: "reasoning",
+    defaultEfforts: ["low", "medium", "high"],
+  },
   options: [
     {
       key: "provider",

@@ -1,11 +1,6 @@
 import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf } from "obsidian";
 import { CHAT_VIEW_TYPE, ChatView } from "./features/chat";
-import {
-  OpencodeRunner,
-  AntigravityRunner,
-  HermesRunner,
-  PiRunner,
-} from "./providers";
+import { registerBuiltinProviders } from "./providers";
 import { ProviderRegistry } from "./core/registry";
 import type { AgentProvider, RunnerHost } from "./core/provider";
 import { pruneHistoryMap } from "./core/history";
@@ -66,10 +61,7 @@ export default class VaultAgentsPlugin extends Plugin implements RunnerHost {
     this.histories = migrated.histories;
 
     this.registry = new ProviderRegistry();
-    this.registry.register(new OpencodeRunner(this));
-    this.registry.register(new AntigravityRunner(this));
-    this.registry.register(new HermesRunner(this));
-    this.registry.register(new PiRunner(this));
+    registerBuiltinProviders(this.registry, this);
 
     // Database cleanup is intentionally NOT run on load: it mutates the
     // OpenCode SQLite database and could remove data still in use. It is

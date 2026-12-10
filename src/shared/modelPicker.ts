@@ -21,7 +21,8 @@ export function buildModelItemsFromCatalog(
     desc.id,
     cfg,
     desc.defaultModel,
-    entries
+    entries,
+    desc.effortConfig
   );
   const providerLabel = provider.costNote || t(desc.shortName);
   const items: ModelItem[] = [];
