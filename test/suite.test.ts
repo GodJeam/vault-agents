@@ -1949,10 +1949,21 @@ test("AssistantBubble unloads previous MarkdownRenderer child components on re-r
 });
 
 test("Settings tab and modals use native Obsidian setHeading/setTitle APIs", () => {
-  const settingsSrc = readFileSync(join("src", "features", "settings", "settingsTab.ts"), "utf8");
-  assert.equal(/createEl\(["']h[234]["']/.test(settingsSrc), false, "settingsTab should use Setting.setHeading()");
-  assert.ok(settingsSrc.includes(".setHeading()"));
-  assert.ok(settingsSrc.includes("hide(): void"));
+  const settingsDir = join("src", "features", "settings");
+  const settingsFiles = readdirSync(settingsDir).filter((f) => f.endsWith(".ts"));
+  let combinedSettingsSrc = "";
+  for (const f of settingsFiles) {
+    const src = readFileSync(join(settingsDir, f), "utf8");
+    assert.equal(
+      /createEl\(["']h[234]["']/.test(src),
+      false,
+      `${f} should use Setting.setHeading()`
+    );
+    combinedSettingsSrc += src + "\n";
+  }
+  assert.ok(combinedSettingsSrc.includes(".setHeading()"));
+  const settingsTabSrc = readFileSync(join(settingsDir, "settingsTab.ts"), "utf8");
+  assert.ok(settingsTabSrc.includes("hide(): void"));
 
   const modalsSrc = readFileSync(join("src", "shared", "modals.ts"), "utf8");
   assert.equal(/createEl\(["']h[234]["']/.test(modalsSrc), false, "modals should use Modal.setTitle() and Setting.setHeading()");
