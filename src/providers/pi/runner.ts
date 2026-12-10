@@ -6,12 +6,14 @@ import type {
 } from "../../core/provider";
 import type {
   EngineType,
+  ModelCatalogEntry,
   RunHandle,
   RunRequest,
   SessionInfo,
   StreamCallbacks,
   UsageStats,
 } from "../../core/types";
+import { buildGenericCatalog } from "../../core/modelCatalog";
 import { substitute } from "../../i18n";
 import { BaseCliRunner, MAX_STREAM_LINE_BYTES } from "../base";
 import { AGENT_ICON_IDS } from "../../shared/agentIcons";
@@ -34,6 +36,12 @@ export const PI_DESCRIPTOR: ProviderDescriptor = {
   supportsSessions: "local-db",
   supportsUsageStats: true,
   supportsDbCleanup: false,
+  effortConfig: {
+    mode: "option",
+    optionKey: "thinking",
+    defaultEfforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
+    respectEmptyCatalogEfforts: true,
+  },
   options: [
     {
       key: "provider",
@@ -77,8 +85,12 @@ export class PiRunner extends BaseCliRunner implements AgentProvider {
   readonly included = false;
 
   private cachedModels: string[] | null = null;
+  private cachedCatalog: ModelCatalogEntry[] | null = null;
   private cachedModelsBin = "";
+  private inflightModels: Promise<string[]> | null = null;
+  private inflightModelsBin = "";
   private contextLimits = new Map<string, number>();
+  private thinkingSupport = new Map<string, boolean>();
 
   constructor(plugin: RunnerHost) {
     super(plugin);
@@ -90,6 +102,24 @@ export class PiRunner extends BaseCliRunner implements AgentProvider {
 
   private getBin(): string {
     return this.resolveBinaryPath(this.getConfig().binary || "pi");
+  }
+
+  override invalidateBinaryCache(): void {
+    super.invalidateBinaryCache();
+    this.cachedModels = null;
+    this.cachedCatalog = null;
+    this.cachedModelsBin = "";
+  }
+
+  getModelCacheKey(): string {
+    return this.getBin();
+  }
+
+  getCachedModelCatalog(): ModelCatalogEntry[] {
+    if (this.cachedCatalog && this.cachedModelsBin === this.getBin()) {
+      return this.cachedCatalog;
+    }
+    return [];
   }
 
   private parseContextWindowToken(raw: string): number {
@@ -114,9 +144,30 @@ export class PiRunner extends BaseCliRunner implements AgentProvider {
     ) {
       return this.cachedModels;
     }
+    if (this.inflightModels && this.inflightModelsBin === bin) {
+      return this.inflightModels;
+    }
+    const promise = this.fetchModelsInternal(bin).finally(() => {
+      if (this.inflightModels === promise) {
+        this.inflightModels = null;
+      }
+    });
+    this.inflightModels = promise;
+    this.inflightModelsBin = bin;
+    return promise;
+  }
+
+  async listModelCatalog(forceRefresh = false): Promise<ModelCatalogEntry[]> {
+    await this.listModels(forceRefresh);
+    return this.getCachedModelCatalog();
+  }
+
+  private async fetchModelsInternal(bin: string): Promise<string[]> {
     try {
       const out = await this.execCli(bin, ["--list-models"]);
       const models: string[] = [];
+      const effortsByModel = new Map<string, string[]>();
+      const piEfforts = ["off", "minimal", "low", "medium", "high", "xhigh"];
       for (const line of out.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (
@@ -150,6 +201,13 @@ export class PiRunner extends BaseCliRunner implements AgentProvider {
                 this.contextLimits.set(mod, ctx);
               }
             }
+            if (cols[4]) {
+              const supportsThinking = cols[4].toLowerCase() !== "no";
+              this.thinkingSupport.set(full, supportsThinking);
+              effortsByModel.set(full, supportsThinking ? piEfforts : []);
+            } else {
+              effortsByModel.set(full, piEfforts);
+            }
             continue;
           }
         }
@@ -162,10 +220,15 @@ export class PiRunner extends BaseCliRunner implements AgentProvider {
           !models.includes(firstToken)
         ) {
           models.push(firstToken);
+          effortsByModel.set(firstToken, piEfforts);
         }
       }
       if (models.length > 0) {
         this.cachedModels = models;
+        this.cachedCatalog = buildGenericCatalog(models, {
+          contextLimits: this.contextLimits,
+          effortsByModel,
+        });
         this.cachedModelsBin = bin;
         return models;
       }

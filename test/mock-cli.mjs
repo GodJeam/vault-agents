@@ -39,6 +39,12 @@ function detectEngine() {
 
 const engine = detectEngine();
 
+// Mock CLI simulator only implements print-mode JSONL replay (not ACP stdio)
+if (args[0] === "acp") {
+  process.stderr.write("unknown command \"acp\"\n");
+  process.exit(2);
+}
+
 // 1. Handle `--version`
 if (args.includes("--version") || args.includes("-v")) {
   console.log(`${engine}-mock 1.0.0 (Vault Agents Mock CLI Simulator)`);

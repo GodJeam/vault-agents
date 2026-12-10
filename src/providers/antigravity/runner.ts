@@ -8,17 +8,20 @@ import type {
 } from "../../core/provider";
 import type {
   EngineType,
+  ModelCatalogEntry,
   RunHandle,
   RunRequest,
   SessionInfo,
   StreamCallbacks,
   UsageStats,
 } from "../../core/types";
+import { groupAntigravityCatalog } from "../../core/modelCatalog";
 import { substitute } from "../../i18n";
 import { redact } from "../../core/redact";
 import { BaseCliRunner, MAX_STREAM_LINE_BYTES } from "../base";
 import { AGENT_ICON_IDS } from "../../shared/agentIcons";
 import type { AntigravityEvent } from "./types";
+import { runAntigravityAcpTurn, type AcpDiscoveredModel } from "./acp";
 
 // Legacy Antigravity conversation ids are UUIDs, while OpenCode uses "ses_...",
 // Hermes uses "hermes-...", and Pi uses "pi-..." or its own IDs. Used to
@@ -26,13 +29,56 @@ import type { AntigravityEvent } from "./types";
 const ANTIGRAVITY_ID_HINT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+/**
+ * Return true when an Antigravity model ID either encodes its effort in its
+ * name (e.g. `gemini-4-neon-high`) or is an orchestrator/fixed model that
+ * rejects the `--effort` CLI flag.
+ */
+export function isAntigravityEffortLockedModel(model: string): boolean {
+  const m = (model || "").trim();
+  if (!m) return false;
+  return /-(low|medium|high|xhigh|max)$/i.test(m) || /orchestrator/i.test(m);
+}
+
+/** Parse `agy models` CLI stdout (handling `\r` spinner frames and ANSI codes). */
+export function parseAntigravityModelsOutput(
+  out: string
+): Array<{ id: string; label?: string }> {
+  const entries: Array<{ id: string; label?: string }> = [];
+  const seen = new Set<string>();
+  const clean = out.replace(ANSI_ESCAPE_RE, "");
+  for (const rawLine of clean.split(/[\r\n]+/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^([a-zA-Z0-9_.-]+)(?:\s+(.+))?$/);
+    if (!match) continue;
+    const id = match[1];
+    const rest = match[2]?.trim();
+    if (
+      id === "Fetching" ||
+      id === "Usage" ||
+      id === "Available" ||
+      seen.has(id)
+    ) {
+      continue;
+    }
+    // Skip spinner/status lines like "Fetching available models..."
+    if (rest && /^available models/i.test(rest)) continue;
+    seen.add(id);
+    entries.push({ id, label: rest || undefined });
+  }
+  return entries;
+}
+
 export const ANTIGRAVITY_DESCRIPTOR: ProviderDescriptor = {
   id: "antigravity",
   displayName: "Antigravity CLI (Google AI Pro)",
   shortName: "Antigravity",
   icon: AGENT_ICON_IDS.antigravity,
   defaultBinary: "agy",
-  defaultModel: "gemini-3.8-flash-high",
+  defaultModel: "gemini-4-neon-high",
   binaryDesc:
     "Command or full path to the agy executable. Default is 'agy' or " +
     "'~/.local/bin/agy'.",
@@ -45,6 +91,13 @@ export const ANTIGRAVITY_DESCRIPTOR: ProviderDescriptor = {
   supportsSessions: "local-db",
   supportsUsageStats: true,
   supportsDbCleanup: false,
+  effortConfig: {
+    mode: "model-suffix",
+    optionKey: "effort",
+    defaultEffort: "high",
+    defaultEfforts: ["low", "medium", "high", "xhigh", "max"],
+    lockedModelPattern: /orchestrator/i,
+  },
   options: [
     {
       key: "effort",
@@ -65,6 +118,29 @@ export const ANTIGRAVITY_DESCRIPTOR: ProviderDescriptor = {
   ],
 };
 
+const FALLBACK_ANTIGRAVITY_MODELS: Array<{ id: string; label: string }> = [
+  { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+  { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+  { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+  { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+  { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+  { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+  { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" },
+  { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+  { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)" },
+  { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+  { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
+  { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+  { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+  { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)" },
+  { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+  { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+  { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
+  { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+  { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" },
+];
+
 export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
   readonly descriptor = ANTIGRAVITY_DESCRIPTOR;
   readonly id: EngineType = "antigravity";
@@ -74,7 +150,12 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
   readonly costNote = "Google AI Pro";
 
   private cachedModels: string[] | null = null;
+  private cachedCatalog: ModelCatalogEntry[] | null = null;
   private cachedModelsBin = "";
+  private inflightModels: Promise<string[]> | null = null;
+  private inflightModelsBin = "";
+  protected modelLabels = new Map<string, string>();
+  private acpUnsupportedBins = new Set<string>();
 
   constructor(plugin: RunnerHost) {
     super(plugin);
@@ -82,6 +163,42 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
 
   private getConfig() {
     return this.plugin.getEngineConfig("antigravity");
+  }
+
+  override invalidateBinaryCache(): void {
+    super.invalidateBinaryCache();
+    this.acpUnsupportedBins.clear();
+    this.cachedModels = null;
+    this.cachedCatalog = null;
+    this.cachedModelsBin = "";
+  }
+
+  getModelCacheKey(): string {
+    return this.resolveBinaryPath(this.getConfig().binary || "agy");
+  }
+
+  private buildCatalogFromRaw(
+    rawEntries: Array<{ id: string; label?: string }>
+  ): ModelCatalogEntry[] {
+    return groupAntigravityCatalog(
+      rawEntries.map((e) => ({
+        id: e.id,
+        label: e.label || this.modelLabels.get(e.id),
+        contextLimit: this.estimateModelContextLimit(e.id, 128_000),
+      }))
+    );
+  }
+
+  getCachedModelCatalog(): ModelCatalogEntry[] {
+    const bin = this.getModelCacheKey();
+    if (this.cachedCatalog && this.cachedModelsBin === bin) {
+      return this.cachedCatalog;
+    }
+    return [];
+  }
+
+  getFallbackModelCatalog(): ModelCatalogEntry[] {
+    return this.buildCatalogFromRaw(FALLBACK_ANTIGRAVITY_MODELS);
   }
 
   async getVersion(): Promise<string> {
@@ -99,26 +216,36 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     ) {
       return this.cachedModels;
     }
+    if (this.inflightModels && this.inflightModelsBin === bin) {
+      return this.inflightModels;
+    }
+    const promise = this.fetchModelsInternal(bin).finally(() => {
+      if (this.inflightModels === promise) {
+        this.inflightModels = null;
+      }
+    });
+    this.inflightModels = promise;
+    this.inflightModelsBin = bin;
+    return promise;
+  }
+
+  async listModelCatalog(forceRefresh = false): Promise<ModelCatalogEntry[]> {
+    await this.listModels(forceRefresh);
+    const live = this.getCachedModelCatalog();
+    return live.length > 0 ? live : this.getFallbackModelCatalog();
+  }
+
+  private async fetchModelsInternal(bin: string): Promise<string[]> {
     try {
       const out = await this.execCli(bin, ["models"]);
-      const models: string[] = [];
-      for (const line of out.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const match = trimmed.match(/^([a-zA-Z0-9_.-]+)\s+/);
-        if (match) {
-          const id = match[1];
-          if (id !== "Fetching" && id !== "Usage" && !models.includes(id)) {
-            models.push(id);
-          }
-        } else if (/^[a-zA-Z0-9_.-]+$/.test(trimmed)) {
-          if (trimmed !== "Fetching" && !models.includes(trimmed)) {
-            models.push(trimmed);
-          }
-        }
-      }
+      const parsed = parseAntigravityModelsOutput(out);
+      const models = parsed.map((e) => e.id);
       if (models.length > 0) {
+        for (const e of parsed) {
+          if (e.label) this.modelLabels.set(e.id, e.label);
+        }
         this.cachedModels = models;
+        this.cachedCatalog = this.buildCatalogFromRaw(parsed);
         this.cachedModelsBin = bin;
         return models;
       }
@@ -131,18 +258,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
 
     // Default fallback models for Antigravity (Google AI Pro). Intentionally
     // not cached so a subsequent open retries dynamic discovery if CLI recovers.
-    return [
-      "gemini-3.8-flash-high",
-      "gemini-3.8-flash-medium",
-      "gemini-3.8-flash-low",
-      "claude-opus-5-5-high",
-      "claude-opus-5-5-medium",
-      "claude-opus-5-5-low",
-      "claude-sonnet-5-5-high",
-      "claude-sonnet-5-5-medium",
-      "claude-sonnet-5-5-low",
-      "gpt-oss-120b-medium",
-    ];
+    return FALLBACK_ANTIGRAVITY_MODELS.map((m) => m.id);
   }
 
   async listSessions(): Promise<SessionInfo[]> {
@@ -302,18 +418,58 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
       args.push("--model", model);
     }
 
-    // Antigravity model ids already encode the reasoning effort (e.g.
-    // "gemini-3.8-flash-low"); passing --effort as well makes the CLI reject
-    // the combination. Only send --effort for models without an effort suffix.
+    // Antigravity effort-suffixed models (e.g. "gemini-4-neon-high") and
+    // orchestrator models (e.g. "gemini-pro-orchestrator-neon") reject
+    // `--effort`. Only pass `--effort` for generic/custom models without it.
     const effort = cfg.options.effort;
-    const modelEncodesEffort = /-(low|medium|high|xhigh|max)$/i.test(
-      model || ""
-    );
-    if (!modelEncodesEffort && effort) {
+    if (!isAntigravityEffortLockedModel(model || "") && effort) {
       args.push("--effort", effort);
     }
 
     return args;
+  }
+
+  private runPrintStream(
+    req: RunRequest,
+    cb: StreamCallbacks,
+    cwd: string | undefined,
+    bin: string
+  ): RunHandle {
+    const args = this.buildArgs({ ...req, cwd });
+    const streamState = {
+      accumulatedText: "",
+      reasoningParts: new Map<string, string>(),
+      emittedQuestionSteps: new Set<string>(),
+    };
+
+    return this.spawnJsonlStream(
+      bin,
+      args,
+      cwd,
+      (line) => this.handleLine(line, cb, streamState),
+      cb
+    );
+  }
+
+  private absorbDiscoveredAcpModels(
+    bin: string,
+    models: AcpDiscoveredModel[]
+  ): void {
+    const rawEntries: Array<{ id: string; label?: string }> = [];
+    const seen = new Set<string>();
+    for (const m of models) {
+      const id = m.modelId?.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const label = m.name?.trim();
+      if (label) this.modelLabels.set(id, label);
+      rawEntries.push({ id, label });
+    }
+    if (rawEntries.length > 0) {
+      this.cachedModels = rawEntries.map((e) => e.id);
+      this.cachedCatalog = this.buildCatalogFromRaw(rawEntries);
+      this.cachedModelsBin = bin;
+    }
   }
 
   runStream(
@@ -327,19 +483,55 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
       maybeCb
     );
     const cwd = req.cwd ?? this.getVaultPath() ?? undefined;
-    const args = this.buildArgs({ ...req, cwd });
-    const bin = this.resolveBinaryPath(this.getConfig().binary || "agy");
-    const streamState = {
-      accumulatedText: "",
-      reasoningParts: new Map<string, string>(),
-      emittedQuestionSteps: new Set<string>(),
-    };
+    const cfg = this.getConfig();
+    const bin = this.resolveBinaryPath(cfg.binary || "agy");
 
-    return this.spawnJsonlStream(
-      bin,
-      args,
-      cwd,
-      (line) => this.handleLine(line, cb, streamState),
+    if (this.acpUnsupportedBins.has(bin)) {
+      return this.runPrintStream(req, cb, cwd, bin);
+    }
+
+    const s = this.plugin.settings;
+    const rawSid = req.sessionId !== undefined ? req.sessionId : s.sessionId;
+    const resumeSessionId =
+      rawSid && !/^(?:ses_|hermes-|pi-)/i.test(rawSid) ? rawSid : undefined;
+    const model = cfg.model || ANTIGRAVITY_DESCRIPTOR.defaultModel;
+    const effort = cfg.options.effort;
+    const finalPrompt = this.inlinePromptAttachments(
+      req.prompt,
+      req.fileAttachments,
+      cwd
+    );
+
+    const acpArgs = ["acp", "--stdio"];
+    if (s.autoApprove) {
+      acpArgs.push("--dangerously-skip-permissions");
+    }
+    const child = this.spawnBinary(bin, acpArgs, cwd, undefined, "pipe");
+
+    return runAntigravityAcpTurn(
+      {
+        child,
+        cwd: cwd || process.cwd(),
+        promptText: finalPrompt,
+        imageFiles: req.fileAttachments,
+        resumeSessionId,
+        modelId: model,
+        effort,
+        modelLocksEffort: isAntigravityEffortLockedModel(model || ""),
+        autoApprove: Boolean(s.autoApprove),
+        t: (text) => this.plugin.t(text),
+        extractToolTitle: (name, inp, title) =>
+          this.extractCommonToolTitle(name, inp, title),
+        parseQuestions: (inp) => this.parseCommonQuestions(inp),
+        killChild: (c, watch) => this.killProc(c, watch),
+        spawnErrorMessage: (e) => this.spawnErrorMessage(e),
+        onModelsDiscovered: (models) =>
+          this.absorbDiscoveredAcpModels(bin, models),
+        onUnsupportedAcp: () => {
+          this.acpUnsupportedBins.add(bin);
+          return this.runPrintStream(req, cb, cwd, bin);
+        },
+      },
       cb
     );
   }
@@ -485,6 +677,10 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
     // 3. Result event: synchronize full final response and token usage
     if (ev.event === "result" && ev.result) {
       const res = ev.result;
+      if (res.status === "ERROR" || res.error) {
+        cb.onError(String(res.error || "Antigravity returned an error"));
+        return;
+      }
       if (typeof res.response === "string" && res.response.trim()) {
         streamState.accumulatedText = res.response;
         cb.onText(streamState.accumulatedText, "final");
@@ -493,6 +689,7 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
       const inputTokens = u.input_tokens ?? 0;
       const outputTokens = u.output_tokens ?? 0;
       const reasoningTokens = u.thinking_tokens ?? 0;
+      const cacheReadTokens = u.cache_read_tokens ?? 0;
       const totalTokens =
         u.total_tokens && u.total_tokens > 0
           ? u.total_tokens
@@ -503,6 +700,9 @@ export class AntigravityRunner extends BaseCliRunner implements AgentProvider {
           input: inputTokens,
           output: outputTokens,
           reasoning: reasoningTokens,
+          ...(cacheReadTokens > 0
+            ? { cache: { read: cacheReadTokens, write: 0 } }
+            : {}),
         },
         cost: 0, // Included with Google AI Pro!
       });

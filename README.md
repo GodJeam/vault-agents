@@ -2,16 +2,16 @@
 
 # Vault Agents
 
-An **Obsidian** desktop plugin that connects local AI CLI agents (**Antigravity**, **OpenCode**, **Hermes Agent**, and **Pi**) directly to your vault. Chat with agents, attach vault notes or documents, inspect live tool calls, and manage sessions without leaving Obsidian.
+An **Obsidian** desktop plugin that connects local AI CLI agents (**Antigravity**, **OpenCode**, **Hermes Agent**, and **Pi**) directly to your vault. Chat with agents, attach vault notes or documents, approve live tool permissions, inspect tool calls, and manage sessions without leaving Obsidian.
 
 ## Features
 
 - **Multi-agent switching**: Switch between **Antigravity (`agy`)**, **OpenCode (`opencode`)**, **Hermes Agent (`hermes`)**, and **Pi (`pi`)** via `/agent` or the chat composer.
-- **Model switcher (`/model`)**: Searchable picker grouped by provider, filter chips, live CLI refresh, custom model IDs, and automatic context-window detection.
-- **Live activity & tool inspection**: Streaming responses, collapsible reasoning blocks, tool steps with expandable inputs/outputs, and interactive multi-choice prompts.
+- **Instant Model picker & separate Effort selector**: Open `/model` immediately from the persistent model catalog cache with non-blocking background refresh, grouped base models (including Antigravity Orchestrators), context-window badges, OpenCode `/api/model` fast-path discovery, and a dedicated **Effort** chip showing only valid levels for the active model.
+- **Live activity, tool inspection & interactive permissions**: Throttled smooth streaming responses, collapsible reasoning blocks, tool steps with expandable inputs/outputs, interactive multi-choice prompts, and live interactive tool permission approval cards via Antigravity ACP (`agy acp --stdio`) when auto-approve is off.
 - **Vault integration**: `/` commands (`/agent`, `/model`, `/new`, `/note`, `/attach`, `/stats`, `/pin`, `/rename`, `/prompt`), `@` vault file attachments, `!` quick actions, saved prompt templates, and Command Palette actions (send selection, use/analyze current note).
 - **Document conversion**: Optional PDF, Word, and Excel conversion to Markdown via [anydoc](https://github.com/firecrawl/anydoc) (hosted OCR is off by default).
-- **Session & context tracking**: Independent chat tabs, local session titles, context usage bar, token/cost stats (`5h`, `week`, `month`), and optional auto-continuation by summary when context reaches 92%.
+- **Session & context tracking**: Independent chat tabs, cached per-provider session listing, local session titles, live context usage bar, token/cost stats (`5h`, `week`, `month`), and optional auto-continuation by summary when context reaches 92%.
 - **Secure defaults**: Auto-approve off, hosted OCR off, remote media and remote `<style>` rules neutralized in replies while preserving normal links, credential redaction on errors and tool I/O details, and bounded local history.
 
 ## Requirements
@@ -21,8 +21,8 @@ An **Obsidian** desktop plugin that connects local AI CLI agents (**Antigravity*
 
 | CLI | Binary | Minimum | Tested | Notes |
 | --- | --- | --- | --- | --- |
-| **Antigravity** | `agy` | 1.3.x | 1.3.5 | Google AI Pro subscription (`--output-format stream-json`). |
-| **OpenCode** | `opencode` | 2.x | 2.0.29 | OpenCode 2.x JSON stream & local DB/API (`1.x` not supported). |
+| **Antigravity** | `agy` | 1.3.x | 1.5.26 | Google AI Pro subscription (`agy acp --stdio` with `stream-json` fallback; supports Orchestrators & live permission prompts). |
+| **OpenCode** | `opencode` | 2.x | 2.0.29 | OpenCode 2.x JSON stream, `/api/model` fast-path & local DB/API (`1.x` not supported). |
 | **Hermes Agent** | `hermes` | 0.22+ | 0.22.5 | Nous Research CLI (`--format stream-json`). |
 | **Pi Coding Agent** | `pi` | 0.60+ | 0.68.0 | `@mariozechner/pi-coding-agent` (`--print --mode json`). |
 
@@ -50,7 +50,7 @@ Copy `main.js`, `manifest.json`, and `styles.css` into `<vault>/.obsidian/plugin
 ## Usage
 
 1. Click the **Vault Agents** ribbon icon or run **Open Vault Agents chat** from the Command Palette.
-2. Pick an agent and model from the composer chips (or configure CLI paths and defaults in **Settings → Vault Agents**).
+2. Pick an agent, base model, and reasoning effort from the composer chips (or configure CLI paths and defaults in **Settings → Vault Agents**).
 3. Type `/` for commands, `@` to attach vault files, or `!` for quick actions. Use **Test connection** in Settings if a CLI is not on your default `PATH`.
 
 ## Privacy & Data Handling
@@ -67,16 +67,23 @@ Vault Agents runs locally inside Obsidian without telemetry, analytics, or its o
 
 ```text
 src/
-├── core/         # Provider interfaces, registry, redaction, settings & history
-├── providers/    # CLI runners & stream parsers (antigravity, opencode, hermes, pi)
-├── features/     # Chat view, bubbles, step widgets, question cards & settings UI
-├── shared/       # Agent/model switchers, icons, file suggest & modals
-├── i18n/         # English and Italian translations
-└── main.ts       # Plugin entry point & Obsidian commands
+├── core/                 # Domain types, settings migration, provider descriptors, registry, model catalog & redaction
+├── providers/
+│   ├── shared/           # Binary resolver, process execution, SQLite, document conversion & history helpers
+│   ├── base.ts           # BaseCliRunner facade composing shared runtime helpers
+│   ├── index.ts          # Single registration point (registerBuiltinProviders)
+│   └── <provider>/       # Antigravity (ACP + stream-json), OpenCode, Hermes, Pi runners
+├── features/
+│   ├── chat/             # ChatView, TurnRunner, selector/session controls, bubbles, permission/question/step widgets
+│   └── settings/         # Modular SettingsTab (agent, general, prompts sections)
+├── shared/               # Instant model/agent/file pickers, SVG brand icons & modals
+├── i18n/                 # English and Italian translations
+└── main.ts               # Plugin entry point & Obsidian commands
 test/
-├── fixtures/     # Recorded NDJSON stream fixtures
-├── mock-cli.mjs  # Offline mock CLI for testing without real binaries
-└── suite.test.ts # Unit and end-to-end tests (npm test)
+├── fixtures/             # Recorded NDJSON stream fixtures
+├── helpers.ts            # Shared test hosts, collectors & DOM mocks
+├── mock-cli.mjs          # Offline mock CLI for testing without real binaries
+└── *.test.ts             # Auto-discovered parallel unit & end-to-end test suites (npm test)
 ```
 
 ## Contributing

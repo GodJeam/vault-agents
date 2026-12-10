@@ -1051,7 +1051,8 @@
 }
 
 .opencode-agent-btn,
-.opencode-model-btn {
+.opencode-model-btn,
+.opencode-effort-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1069,6 +1070,10 @@
     background 0.15s ease,
     border-color 0.15s ease,
     box-shadow 0.15s ease;
+}
+
+.opencode-effort-btn.hidden {
+  display: none;
 }
 
 .opencode-agent-btn {
@@ -1090,7 +1095,8 @@
 }
 
 .opencode-agent-btn:hover,
-.opencode-model-btn:hover {
+.opencode-model-btn:hover,
+.opencode-effort-btn:hover {
   background: var(--background-modifier-hover);
   border-color: var(--interactive-accent);
 }
@@ -1563,6 +1569,18 @@
 .va-model-row {
   border-radius: var(--radius-s);
   cursor: pointer;
+  padding: 6px 8px;
+}
+
+.va-model-row-id {
+  font-family: var(--font-monospace);
+  font-size: 0.72rem;
+  color: var(--text-faint);
+  margin-left: 22px;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .va-model-row:hover,
@@ -1575,4 +1593,138 @@
   text-align: center;
   color: var(--text-muted);
   font-size: var(--font-smaller);
+}
+
+/* --- Interactive permission request card --- */
+
+.va-permission-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  margin-top: 8px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--color-orange) 55%,
+      var(--background-modifier-border)
+    );
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.va-permission-card.is-resolved {
+  opacity: 0.82;
+  border-color: var(--background-modifier-border);
+  box-shadow: none;
+}
+
+.va-permission-card-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-smaller);
+  font-weight: 600;
+  color: var(--color-orange);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.va-permission-card-icon {
+  display: inline-flex;
+  align-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.va-permission-tool-badge {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.va-permission-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  font-family: var(--font-monospace);
+  font-size: var(--font-smaller);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.va-permission-summary {
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.va-permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.va-permission-btn {
+  padding: 5px 14px;
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.va-permission-btn.is-allow {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.va-permission-btn.is-allow:hover:not(:disabled) {
+  background: var(--interactive-accent-hover);
+}
+
+.va-permission-btn.is-deny {
+  background: var(--background-primary);
+  color: var(--text-error);
+  border: 1px solid
+    color-mix(in srgb, var(--text-error) 40%, var(--background-modifier-border));
+}
+
+.va-permission-btn.is-deny:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-error) 12%, var(--background-primary));
+}
+
+.va-permission-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-smaller);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.va-permission-card.is-allowed .va-permission-status {
+  color: var(--color-green);
+}
+
+.va-permission-card.is-denied .va-permission-status {
+  color: var(--text-error);
+}
+
+.va-permission-status-icon {
+  display: inline-flex;
+  align-items: center;
+  width: 14px;
+  height: 14px;
 }

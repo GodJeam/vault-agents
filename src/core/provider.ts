@@ -3,6 +3,7 @@ import type {
   EngineType,
   HistoryMap,
   HistoryMessage,
+  ModelCatalogEntry,
   PluginSettings,
   RunHandle,
   RunRequest,
@@ -20,6 +21,27 @@ export interface ProviderOptionDescriptor {
   placeholder?: string;
   choices?: Array<{ value: string; label: string }>;
   default: string;
+}
+
+export interface ProviderEffortConfig {
+  /**
+   * How effort/thinking levels are persisted and encoded for this provider:
+   * - `model-suffix`: appended to model IDs (e.g. `gemini-4-neon-high`) and mirrored to `options[optionKey]`
+   * - `hash-variant`: appended after `#` (e.g. `provider/model#high`)
+   * - `option`: stored solely in `options[optionKey]` (e.g. `thinking`, `reasoning`)
+   * - `none`: effort selector disabled
+   */
+  mode: "model-suffix" | "hash-variant" | "option" | "none";
+  /** Engine config option key storing the effort value (for `option` and `model-suffix`). */
+  optionKey?: string;
+  /** Preferred default effort when choosing a model without an explicit effort. */
+  defaultEffort?: string;
+  /** Fallback effort choices when the catalog entry does not specify per-model efforts. */
+  defaultEfforts?: string[];
+  /** Models matching this pattern lock/hide effort selection (e.g. orchestrators). */
+  lockedModelPattern?: RegExp;
+  /** When true, an empty `entry.efforts` array explicitly disables effort for that model. */
+  respectEmptyCatalogEfforts?: boolean;
 }
 
 export interface ProviderDescriptor {
@@ -49,6 +71,8 @@ export interface ProviderDescriptor {
   supportsUsageStats: boolean;
   /** Whether the provider supports database attachment self-cleanup */
   supportsDbCleanup?: boolean;
+  /** Declarative strategy controlling how Model and Effort selectors interact */
+  effortConfig?: ProviderEffortConfig;
   /** Engine-specific configuration fields rendered dynamically in Settings */
   options: ProviderOptionDescriptor[];
 }
@@ -96,6 +120,18 @@ export interface AgentProvider {
 
   /** List available models */
   listModels(forceRefresh?: boolean): Promise<string[]>;
+
+  /** Return structured base models with labels, groups, context limits, and supported efforts */
+  listModelCatalog?(forceRefresh?: boolean): Promise<ModelCatalogEntry[]>;
+
+  /** Synchronous in-memory catalog from the current session (empty if not fetched yet) */
+  getCachedModelCatalog?(): ModelCatalogEntry[];
+
+  /** Static fallback catalog used for instant rendering before the first live CLI fetch */
+  getFallbackModelCatalog?(): ModelCatalogEntry[];
+
+  /** Cache key identifying the binary/provider configuration behind cached models */
+  getModelCacheKey?(): string;
 
   /** List existing sessions for this engine */
   listSessions(): Promise<SessionInfo[]>;

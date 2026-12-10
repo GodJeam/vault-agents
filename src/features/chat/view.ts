@@ -7,39 +7,37 @@ import {
 } from "obsidian";
 import type VaultAgentsPlugin from "../../main";
 import type { AgentProvider } from "../../core/provider";
-import type {
-  FinishInfo,
-  RunHandle,
-  EngineType,
-} from "../../core/types";
-import { substitute } from "../../i18n";
-import {
-  AgentSuggestModal,
-  ConfirmModal,
-  RenameModal,
-  StatsModal,
-  confirmAutoApproveModal,
-  type AgentItem,
-} from "../../shared/modals";
-import { openProviderModelPicker } from "../../shared/modelPicker";
-import { renderAgentIcon } from "../../shared/agentIcons";
-import type { TurnContext, SessionStats } from "./types";
+import type { EngineType, FinishInfo } from "../../core/types";
+import { StatsModal, confirmAutoApproveModal } from "../../shared/modals";
+import { redact } from "../../core/redact";
+import type { SessionStats, TurnContext } from "./types";
 import {
   AssistantBubble,
-  renderHistoryAssistantRow,
-  renderUserBubble,
-  renderErrorBubble,
-  renderPermissionBubble,
   metaWithCopy,
+  renderErrorBubble,
+  renderHistoryAssistantRow,
+  renderPermissionBubble,
+  renderUserBubble,
 } from "./messageBubble";
-import { isPermissionError } from "../../core/permissionError";
-import { redact } from "../../core/redact";
 import { SuggestPopup } from "./suggestPopup";
 import { AttachmentManager } from "./attachmentManager";
 import {
   buildLocalContinuationPrompt,
   fetchDisplayedSessions,
 } from "./sessionControls";
+import {
+  openAgentPickerModal,
+  openEffortMenuForEngine,
+  openModelPickerModal,
+  updateSelectorButtons,
+} from "./selectorControls";
+import {
+  deleteSessionWithModal,
+  formatTokenSummary,
+  renameSessionWithModal,
+  toggleSessionPin,
+} from "./sessionActions";
+import { ChatTurnRunner } from "./turnRunner";
 
 export const CHAT_VIEW_TYPE = "opencode-chat-view";
 
@@ -56,47 +54,77 @@ export class ChatView extends ItemView {
   private deleteBtn!: HTMLButtonElement;
   private agentBtn!: HTMLButtonElement;
   private modelBtn!: HTMLButtonElement;
+  private effortBtn!: HTMLButtonElement;
   private sendBtn!: HTMLButtonElement;
   private stopBtn!: HTMLButtonElement;
   private statsBar!: HTMLElement;
   private contextEl!: HTMLElement;
   private contextFillEl!: HTMLElement;
+  private autoApproveBtn!: HTMLButtonElement;
   private attachmentManager!: AttachmentManager;
   private suggestPopup!: SuggestPopup;
+  private turnRunner: ChatTurnRunner;
+
   private viewSession: string;
-  private pendingUser: { text: string; contextLabel?: string } | null = null;
-  private currentProc: RunHandle | null = null;
-  private runSeq = 0;
   private populateSeq = 0;
   private contextSeq = 0;
   private closed = false;
   private lastEngineModelKey = "";
-  private running = false;
   private dispatching = false;
-  private pendingQueuedAnswer: string | null = null;
-  private stopFallbackTimer: number | null = null;
   private context: TurnContext | null = null;
   private renderTimer: number | null = null;
-  private hadStreamError = false;
-  private stoppedByUser = false;
-  private lastStderr = "";
   private stats: SessionStats = { input: 0, output: 0, total: 0, cost: 0 };
   private contextLimit = 0;
   private contextUsed = 0;
   private contextBaseInput = 0;
   private contextRunInput = 0;
-  private activityTimer: number | null = null;
   private activeBubble: AssistantBubble | null = null;
   private sessionRenderComponent: Component | null = null;
   private autoScrollEnabled = true;
-  private autoApproveBtn!: HTMLButtonElement;
   private autoApproveHintShown = false;
-  private lastRun: { prompt: string; fileAttachments: string[] } | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: VaultAgentsPlugin) {
     super(leaf);
     this.plugin = plugin;
     this.viewSession = plugin.settings.sessionId;
+    this.turnRunner = new ChatTurnRunner({
+      plugin: this.plugin,
+      getRunner: () => this.getRunner(),
+      getViewSession: () => this.viewSession,
+      setViewSession: (id) => {
+        this.viewSession = id;
+      },
+      getSessionEngine: () => this.sessionEngine(),
+      addAssistantMessage: () => this.addAssistantMessage(),
+      getActiveBubble: () => this.activeBubble,
+      addErrorBubble: (msg) => this.addErrorBubble(msg),
+      renderPermissionError: (detail) => this.renderPermissionError(detail),
+      setRunningUI: (running) => this.setRunningUI(running),
+      addStats: (info) => this.addStats(info),
+      resetRunContextInput: () => {
+        this.contextRunInput = 0;
+      },
+      updateLiveContextUsage: (used, limit) => {
+        if (limit && limit > 0) this.contextLimit = limit;
+        if (used > 0) {
+          this.contextRunInput = used;
+          this.contextUsed = Math.max(this.contextBaseInput, this.contextRunInput);
+        }
+        this.updateContextUsage();
+      },
+      getContextUsageSnapshot: () => ({
+        used: this.contextUsed,
+        limit: this.contextLimit,
+      }),
+      refreshContext: () => this.refreshContext(),
+      populateSessionSelect: () => this.populateSessionSelect(),
+      scrollToBottom: (force = true) => this.scrollToBottom(force),
+      dispatchPrompt: (raw) => this.dispatchPrompt(raw),
+      buildLocalContinuation: (sid) =>
+        buildLocalContinuationPrompt(this.plugin, sid, this.assistantLabel()),
+      finishContinuation: (prompt, notice) =>
+        this.finishContinuation(prompt, notice),
+    });
   }
 
   getRunner(): AgentProvider {
@@ -106,6 +134,10 @@ export class ChatView extends ItemView {
   /** Session currently displayed in this chat view (for history retention). */
   getSessionId(): string {
     return this.viewSession;
+  }
+
+  private isBusy(): boolean {
+    return this.turnRunner.isRunning() || this.dispatching;
   }
 
   /** Engine for the shown session (falls back to the global engine). */
@@ -180,24 +212,34 @@ export class ChatView extends ItemView {
         this.loadHistoryForSession(this.viewSession);
       }
     });
+    this.warmActiveModelCatalog();
+  }
+
+  private warmActiveModelCatalog(): void {
+    const provider = this.getRunner();
+    const { isFresh } = this.plugin.getCatalogSnapshot(provider);
+    if (isFresh || !provider.listModelCatalog) return;
+    if (provider.isAvailable && !provider.isAvailable()) return;
+    void provider
+      .listModelCatalog(false)
+      .then((entries) => {
+        if (entries.length > 0) {
+          this.plugin.saveModelCatalog(provider, entries);
+          if (!this.closed && this.sessionEngine() === provider.id) {
+            this.updateModelBtn();
+          }
+        }
+      })
+      .catch(() => {
+        // Silent background pre-warm
+      });
   }
 
   onClose(): Promise<void> {
     this.closed = true;
-    this.runSeq++;
     this.populateSeq++;
     this.contextSeq++;
-    this.pendingQueuedAnswer = null;
-    this.currentProc?.abort();
-    this.currentProc = null;
-    if (this.stopFallbackTimer !== null) {
-      clearTimeout(this.stopFallbackTimer);
-      this.stopFallbackTimer = null;
-    }
-    if (this.activityTimer !== null) {
-      clearInterval(this.activityTimer);
-      this.activityTimer = null;
-    }
+    this.turnRunner.dispose();
     if (this.renderTimer !== null) {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
@@ -224,8 +266,12 @@ export class ChatView extends ItemView {
     void this.dispatchPrompt(text);
   }
 
+  continueInNewSession(): void {
+    this.turnRunner.runContinuationSummary();
+  }
+
   startNewSession(silent = false, persist = true): void {
-    if (this.running || this.dispatching) {
+    if (this.isBusy()) {
       new Notice(this.plugin.t("There is already a request in progress."));
       return;
     }
@@ -270,7 +316,7 @@ export class ChatView extends ItemView {
     });
     this.sessionSelect.addEventListener("change", () => {
       const v = this.sessionSelect.value;
-      if (this.running || this.dispatching) {
+      if (this.isBusy()) {
         this.sessionSelect.value = this.viewSession || "";
         new Notice(this.plugin.t("There is already a request in progress."));
         return;
@@ -364,105 +410,52 @@ export class ChatView extends ItemView {
     const addIcon = add.createSpan({ cls: "opencode-btn-icon" });
     setIcon(addIcon, "file-plus");
     add.createSpan({ text: this.plugin.t("Current note") });
-    add.addEventListener("click", () => this.attachCurrentNote());
+    add.addEventListener("click", () => void this.attachCurrentNote());
 
     this.updateContextBar();
   }
 
   private togglePin(): void {
-    const id = this.viewSession;
-    if (!id) {
-      new Notice(this.plugin.t("Select a session to pin."));
-      return;
-    }
-    const pinned = this.plugin.settings.pinned ?? [];
-    const idx = pinned.indexOf(id);
-    if (idx >= 0) pinned.splice(idx, 1);
-    else pinned.push(id);
-    this.plugin.settings.pinned = pinned;
-    void this.plugin.saveSettings(false);
-    void this.populateSessionSelect();
-    const msg =
-      idx >= 0
-        ? this.plugin.t("Session unpinned.")
-        : this.plugin.t("Session pinned.");
-    new Notice(msg);
+    toggleSessionPin(this.plugin, this.viewSession, () => {
+      void this.populateSessionSelect();
+    });
   }
 
   private renameCurrentSession(): void {
     const id = this.viewSession;
-    if (!id) {
-      new Notice(this.plugin.t("Select a session to rename."));
-      return;
-    }
     const current = this.sessionSelect.selectedOptions[0]?.textContent ?? id;
-    new RenameModal(this.app, this.plugin, current, (newTitle) => {
-      void (async () => {
-        if (!this.plugin.settings.sessionTitles) {
-          this.plugin.settings.sessionTitles = {};
-        }
-        this.plugin.settings.sessionTitles[id] = newTitle;
-        try {
-          await this.getRunner().renameSession(id, newTitle);
-        } catch (e) {
-          console.debug("[vault-agents] remote renameSession failed:", redact(e));
-        }
-        await this.plugin.saveSettings(false);
+    renameSessionWithModal(
+      this.app,
+      this.plugin,
+      id,
+      current,
+      this.sessionEngine(),
+      this.getRunner(),
+      () => {
         void this.populateSessionSelect();
-        new Notice(this.plugin.t("Session renamed."));
-      })();
-    }).open();
+      }
+    );
   }
 
   private deleteCurrentSession(): void {
     const id = this.viewSession;
-    if (!id) {
-      new Notice(this.plugin.t("Select a session to delete."));
-      return;
-    }
     const title = this.sessionSelect.selectedOptions[0]?.textContent ?? id;
-    const confirmTpl = this.plugin.t(
-      'Do you want to delete the session "$1"? ' +
-        "The history saved in Obsidian will also be removed."
-    );
-    new ConfirmModal(
+    deleteSessionWithModal(
       this.app,
       this.plugin,
-      this.plugin.t("Delete session"),
-      confirmTpl.replace("$1", title),
-      this.plugin.t("Delete"),
-      () => {
-        const runner = this.getRunner();
-        void (async () => {
-          try {
-            await runner.deleteSession(id);
-          } catch (e) {
-            new Notice(
-              `${this.plugin.t("Error:")} ${redact((e as Error).message)}`
-            );
-          }
-          await this.plugin.deleteHistory(id);
-          const pinned = this.plugin.settings.pinned ?? [];
-          const pi = pinned.indexOf(id);
-          if (pi >= 0) pinned.splice(pi, 1);
-          this.plugin.settings.pinned = pinned;
-          if (this.plugin.settings.sessionEngines) {
-            delete this.plugin.settings.sessionEngines[id];
-          }
-          if (this.plugin.settings.sessionTitles) {
-            delete this.plugin.settings.sessionTitles[id];
-          }
-          if (this.viewSession === id) {
-            this.viewSession = "";
-            this.plugin.settings.sessionId = "";
-          }
-          await this.plugin.saveSettings(false);
-          await this.populateSessionSelect();
-          this.loadHistoryForSession(this.viewSession);
-          new Notice(this.plugin.t("Session deleted."));
-        })();
+      id,
+      title,
+      this.getRunner(),
+      async (deletedId) => {
+        if (this.viewSession === deletedId) {
+          this.viewSession = "";
+          this.plugin.settings.sessionId = "";
+        }
+        await this.plugin.saveSettings(false);
+        await this.populateSessionSelect();
+        this.loadHistoryForSession(this.viewSession);
       }
-    ).open();
+    );
   }
 
   private updateContextBar(): void {
@@ -552,20 +545,14 @@ export class ChatView extends ItemView {
       this.messagesEl,
       message,
       (s) => this.plugin.t(s),
-      () => this.confirmEnableAutoApprove(() => this.retryLastRun()),
-      () => this.retryLastRun(),
+      () => this.confirmEnableAutoApprove(() => this.turnRunner.retryLastRun()),
+      () => this.turnRunner.retryLastRun(),
       (text) => this.copyText(text)
     );
     this.scrollToBottom();
   }
 
-  private retryLastRun(): void {
-    if (this.running || !this.lastRun) return;
-    const { prompt, fileAttachments } = this.lastRun;
-    this.doRun(prompt, [...fileAttachments]);
-  }
-
-  private async populateSessionSelect(): Promise<void> {
+  private async populateSessionSelect(force = false): Promise<void> {
     if (!this.sessionSelect || this.closed) return;
     const seq = ++this.populateSeq;
     let displayed: Awaited<ReturnType<typeof fetchDisplayedSessions>> = [];
@@ -573,7 +560,8 @@ export class ChatView extends ItemView {
       displayed = await fetchDisplayedSessions(
         this.plugin,
         this.viewSession,
-        this.sessionEngine()
+        this.sessionEngine(),
+        { force }
       );
     } catch {
       // Keep only "New session"
@@ -737,9 +725,7 @@ export class ChatView extends ItemView {
       "(Enter to send, Shift+Enter for a new line)";
     this.inputEl = inputArea.createEl("textarea", {
       cls: "opencode-input",
-      attr: {
-        placeholder: this.plugin.t(placeholderKey),
-      },
+      attr: { placeholder: this.plugin.t(placeholderKey) },
     });
 
     this.suggestPopup = new SuggestPopup(
@@ -749,7 +735,7 @@ export class ChatView extends ItemView {
       this.plugin,
       {
         onOpenAgentList: () => this.openAgentList(),
-        onOpenModelList: () => void this.openModelList(),
+        onOpenModelList: () => this.openModelList(),
         onStartNewSession: () => this.startNewSession(),
         onAttachCurrentNote: () => void this.attachCurrentNote(),
         onOpenFilePicker: () => this.attachmentManager.openFilePicker(),
@@ -774,7 +760,6 @@ export class ChatView extends ItemView {
     });
 
     const buttons = inputArea.createDiv({ cls: "opencode-buttons" });
-
     const selectorGroup = buttons.createDiv({
       cls: "opencode-selector-group",
     });
@@ -789,7 +774,13 @@ export class ChatView extends ItemView {
       cls: "opencode-model-btn",
       attr: { type: "button" },
     });
-    this.modelBtn.addEventListener("click", () => void this.openModelList());
+    this.modelBtn.addEventListener("click", () => this.openModelList());
+
+    this.effortBtn = selectorGroup.createEl("button", {
+      cls: "opencode-effort-btn hidden",
+      attr: { type: "button", "aria-haspopup": "menu" },
+    });
+    this.effortBtn.addEventListener("click", (e) => this.openEffortMenu(e));
 
     this.updateModelBtn();
 
@@ -812,278 +803,75 @@ export class ChatView extends ItemView {
     setIcon(stopIcon, "square");
     this.stopBtn.createSpan({ text: this.plugin.t("Stop") });
     this.stopBtn.addClass("hidden");
-    this.stopBtn.addEventListener("click", () => {
-      this.stoppedByUser = true;
-      this.currentProc?.abort();
-      if (this.stopFallbackTimer !== null) {
-        clearTimeout(this.stopFallbackTimer);
-      }
-      this.stopFallbackTimer = window.setTimeout(() => {
-        this.stopFallbackTimer = null;
-        if (!this.running) return;
-        this.runSeq++;
-        this.currentProc?.abort();
-        this.currentProc = null;
-        this.running = false;
-        this.pendingUser = null;
-        if (this.activityTimer !== null) {
-          clearInterval(this.activityTimer);
-          this.activityTimer = null;
-        }
-        this.activeBubble?.finalize();
-        this.setRunningUI(false);
-        const queued = this.pendingQueuedAnswer;
-        this.pendingQueuedAnswer = null;
-        if (queued) void this.dispatchPrompt(queued);
-      }, 3000);
-    });
+    this.stopBtn.addEventListener("click", () => this.turnRunner.requestStop());
   }
 
   private updateModelBtn(): void {
     const engine = this.sessionEngine();
-    const provider = this.plugin.registry.get(engine);
-    const shortName = provider?.descriptor.shortName || engine;
-    const m = this.activeModelFor(engine);
+    updateSelectorButtons(
+      {
+        agentBtn: this.agentBtn,
+        modelBtn: this.modelBtn,
+        effortBtn: this.effortBtn,
+      },
+      this.plugin,
+      engine,
+      this.engineLabel(engine)
+    );
+  }
 
-    if (this.agentBtn) {
-      this.agentBtn.empty();
-      const iconEl = this.agentBtn.createSpan({ cls: "opencode-chip-icon" });
-      renderAgentIcon(iconEl, provider?.descriptor.icon || "bot");
-      this.agentBtn.createSpan({
-        text: this.plugin.t(shortName),
-        cls: "opencode-chip-text",
-      });
-      const chevEl = this.agentBtn.createSpan({ cls: "opencode-chip-chevron" });
-      setIcon(chevEl, "chevron-down");
-      const agentTitle = `${this.plugin.t("AI Engine")}: ${this.engineLabel(engine)}`;
-      this.agentBtn.setAttribute("title", agentTitle);
-      this.agentBtn.setAttribute("aria-label", agentTitle);
-    }
-
-    if (this.modelBtn) {
-      this.modelBtn.empty();
-      const iconEl = this.modelBtn.createSpan({ cls: "opencode-chip-icon" });
-      setIcon(iconEl, "cpu");
-
-      const slashIdx = m.indexOf("/");
-      const shortModel =
-        m && slashIdx > 0 ? m.slice(slashIdx + 1) : m || this.plugin.t("Default");
-      const vendor = m && slashIdx > 0 ? m.slice(0, slashIdx) : "";
-
-      if (vendor) {
-        this.modelBtn.createSpan({
-          text: vendor,
-          cls: "opencode-chip-vendor",
-        });
-      }
-
-      const display =
-        shortModel.length > 26 ? shortModel.slice(0, 24) + "…" : shortModel;
-      this.modelBtn.createSpan({
-        text: display,
-        cls: "opencode-chip-text",
-      });
-
-      const chevEl = this.modelBtn.createSpan({ cls: "opencode-chip-chevron" });
-      setIcon(chevEl, "chevron-down");
-      const modelTitle = `${this.plugin.t("Model")}: ${m || this.plugin.t("(CLI default)")}`;
-      this.modelBtn.setAttribute("title", modelTitle);
-      this.modelBtn.setAttribute("aria-label", modelTitle);
-    }
+  private openEffortMenu(ev: MouseEvent): void {
+    openEffortMenuForEngine(ev, this.plugin, this.sessionEngine(), () => {
+      this.updateModelBtn();
+      this.updateStatsBar();
+    });
   }
 
   private openAgentList(): void {
-    if (this.running || this.dispatching) {
+    if (this.isBusy()) {
       new Notice(this.plugin.t("There is already a request in progress."));
       return;
     }
-    const activeEngine = this.sessionEngine();
-    const providers = this.plugin.registry.getAll();
-    const items: AgentItem[] = providers.map((p) => {
-      const cfg = this.plugin.getEngineConfig(p.id);
-      const installed = p.isAvailable ? p.isAvailable() : true;
-      return {
-        id: p.id,
-        shortName: this.plugin.t(p.descriptor.shortName),
-        displayName: this.plugin.t(p.descriptor.displayName),
-        icon: p.descriptor.icon || "bot",
-        binary: cfg.binary || p.descriptor.defaultBinary,
-        activeModel: cfg.model || p.descriptor.defaultModel || "",
-        installed,
-        isActive: p.id === activeEngine,
-      };
-    });
-
-    new AgentSuggestModal(this.app, this.plugin, items, (item) => {
-      const engineChanged = item.id !== activeEngine;
-      this.plugin.settings.engine = item.id;
-      if (engineChanged) {
-        if (this.viewSession) {
-          this.viewSession = "";
-          this.plugin.settings.sessionId = "";
-          if (this.sessionSelect) this.sessionSelect.value = "";
-          this.updateSessionBtnStates();
+    openAgentPickerModal(
+      this.app,
+      this.plugin,
+      this.sessionEngine(),
+      (_item, engineChanged) => {
+        if (engineChanged) {
+          if (this.viewSession) {
+            this.viewSession = "";
+            this.plugin.settings.sessionId = "";
+            if (this.sessionSelect) this.sessionSelect.value = "";
+            this.updateSessionBtnStates();
+          }
+          this.loadHistoryForSession("");
+          void this.plugin.saveSettings();
+          void this.populateSessionSelect();
+          this.warmActiveModelCatalog();
+        } else {
+          void this.plugin.saveSettings();
+          this.updateModelBtn();
+          this.updateStatsBar();
+          this.contextLimit = 0;
+          void this.refreshContext();
         }
-        this.loadHistoryForSession("");
-        void this.plugin.saveSettings();
-        void this.populateSessionSelect();
-      } else {
-        void this.plugin.saveSettings();
+      }
+    );
+  }
+
+  private openModelList(): void {
+    openModelPickerModal(
+      this.app,
+      this.plugin,
+      this.sessionEngine(),
+      this.viewSession,
+      () => {
         this.updateModelBtn();
         this.updateStatsBar();
         this.contextLimit = 0;
         void this.refreshContext();
       }
-      new Notice(
-        `${this.plugin.t("AI Engine")}: ${item.shortName} (${item.activeModel || this.plugin.t("default")})`
-      );
-    }).open();
-  }
-
-  private async openModelList(): Promise<void> {
-    const activeEngine = this.sessionEngine();
-    const provider = this.plugin.registry.resolveProvider(activeEngine);
-
-    await openProviderModelPicker(this.app, this.plugin, provider, (item) => {
-      const cfg = this.plugin.getEngineConfig(activeEngine);
-      cfg.model = item.id;
-      if (this.viewSession) {
-        if (!this.plugin.settings.sessionEngines) {
-          this.plugin.settings.sessionEngines = {};
-        }
-        this.plugin.settings.sessionEngines[this.viewSession] = activeEngine;
-      }
-      void this.plugin.saveSettings();
-      this.updateModelBtn();
-      this.updateStatsBar();
-      this.contextLimit = 0;
-      void this.refreshContext();
-      const shownModel = item.label || item.id;
-      const setPrefix = this.plugin.t("Model set:");
-      new Notice(`${setPrefix} ${shownModel} (${item.provider})`);
-    });
-  }
-
-  continueInNewSession(): void {
-    if (this.running) {
-      new Notice(this.plugin.t("There is already a request in progress."));
-      return;
-    }
-    const oldSession = this.viewSession;
-    if (!oldSession) {
-      new Notice(this.plugin.t("Select first the session to summarize."));
-      return;
-    }
-
-    const bubble = this.addAssistantMessage();
-    bubble.status.setText(this.plugin.t("Generating session summary..."));
-
-    this.running = true;
-    this.hadStreamError = false;
-    this.stoppedByUser = false;
-    this.setRunningUI(true);
-
-    const promptText = this.plugin.t(
-      "Summarize in detail this conversation: goals, decisions made, " +
-        "work done, current state and next steps. Write the summary so " +
-        "the work can continue in a new session without losing context."
     );
-
-    const mySeq = ++this.runSeq;
-    const isCurrent = () => this.runSeq === mySeq;
-    const runner = this.getRunner();
-    const proc = runner.runStream(
-      {
-        prompt: promptText,
-        fileAttachments: [],
-        sessionId: oldSession,
-      },
-      {
-        onSession: (id) => {
-          if (!isCurrent()) return;
-          this.viewSession = id;
-          this.plugin.settings.sessionId = id;
-          if (!this.plugin.settings.sessionEngines) {
-            this.plugin.settings.sessionEngines = {};
-          }
-          this.plugin.settings.sessionEngines[id] = runner.id;
-          void this.plugin.saveSettings(false);
-        },
-        onActivity: (activity) => {
-          if (isCurrent()) bubble.setActivity(activity);
-        },
-        onText: (text) => {
-          if (isCurrent()) bubble.setText(text);
-        },
-        onReasoning: (text) => {
-          if (isCurrent()) bubble.setReasoning(text);
-        },
-        onStep: (step) => {
-          if (isCurrent()) bubble.addStep(step);
-        },
-        onQuestion: (questions) => {
-          if (isCurrent()) bubble.addQuestions(questions);
-        },
-        onFinish: (info) => {
-          if (isCurrent()) bubble.setFinish(info);
-        },
-        onError: (err) => {
-          if (!isCurrent()) return;
-          this.hadStreamError = true;
-          this.addErrorBubble(err);
-        },
-        onRaw: (line) => {
-          if (isCurrent()) this.lastStderr = line;
-        },
-        onDone: (code) => {
-          if (this.stopFallbackTimer !== null) {
-            clearTimeout(this.stopFallbackTimer);
-            this.stopFallbackTimer = null;
-          }
-          bubble.finalize();
-          if (!isCurrent()) return;
-          if (this.currentProc === proc) this.currentProc = null;
-          this.running = false;
-          this.setRunningUI(false);
-          const summary = bubble.getSnapshot().text.trim();
-          const failed = (code !== 0 && !summary) || this.hadStreamError;
-          if (failed && !this.stoppedByUser) {
-            if (!this.hadStreamError) {
-              const detail = this.lastStderr
-                .trim()
-                .replace(/\s+/g, " ")
-                .slice(0, 300);
-              const failMsg = this.plugin.t(
-                "The session summary could not be generated."
-              );
-              const base = `${failMsg} (${code}).`;
-              this.addErrorBubble(detail ? `${base} ${detail}` : base);
-            }
-            const limitNotice = this.plugin.t(
-              "Session at the limit: new session created " +
-                "with the recent history."
-            );
-            this.finishContinuation(
-              this.buildLocalContinuation(oldSession),
-              limitNotice
-            );
-            return;
-          }
-          const sumHeader = this.plugin.t(
-            "[SUMMARY OF THE PREVIOUS SESSION]"
-          );
-          const contFooter = this.plugin.t("Continue the work from here.");
-          const prompt = summary
-            ? [sumHeader, summary, "---", contFooter].join("\n\n")
-            : this.plugin.t("Continue the work from the previous session.");
-          const okNotice = this.plugin.t(
-            "New session created with the summary of the previous one."
-          );
-          this.finishContinuation(prompt, okNotice);
-        },
-      }
-    );
-    this.currentProc = proc;
   }
 
   private autoResizeInput(): void {
@@ -1103,14 +891,6 @@ export class ChatView extends ItemView {
     this.autoResizeInput();
     this.inputEl.focus();
     new Notice(notice);
-  }
-
-  private buildLocalContinuation(sessionId: string): string {
-    return buildLocalContinuationPrompt(
-      this.plugin,
-      sessionId,
-      this.assistantLabel()
-    );
   }
 
   private isShowingWelcomeOnly(): boolean {
@@ -1147,7 +927,7 @@ export class ChatView extends ItemView {
 
   private async send(): Promise<void> {
     const raw = this.inputEl.value.trim();
-    if (!raw || this.running || this.dispatching) return;
+    if (!raw || this.isBusy()) return;
     this.inputEl.value = "";
     this.autoResizeInput();
     await this.dispatchPrompt(raw);
@@ -1155,7 +935,7 @@ export class ChatView extends ItemView {
 
   private async dispatchPrompt(rawText: string): Promise<void> {
     const raw = rawText.trim();
-    if (!raw || this.running || this.dispatching) return;
+    if (!raw || this.isBusy()) return;
 
     if (!this.plugin.settings.autoApprove && !this.autoApproveHintShown) {
       this.autoApproveHintShown = true;
@@ -1179,15 +959,16 @@ export class ChatView extends ItemView {
 
     this.addUserMessage(raw, ctxLabel);
 
-    this.pendingUser = { text: raw, contextLabel: ctxLabel };
     const currentSession = this.viewSession;
     if (currentSession) {
+      this.turnRunner.setPendingUser(null);
       void this.plugin.appendHistory(currentSession, {
         role: "user",
         text: raw,
         contextLabel: ctxLabel,
       });
-      this.pendingUser = null;
+    } else {
+      this.turnRunner.setPendingUser({ text: raw, contextLabel: ctxLabel });
     }
 
     this.dispatching = true;
@@ -1204,218 +985,15 @@ export class ChatView extends ItemView {
       this.attachmentManager.clear();
       this.dispatching = false;
       if (this.sendBtn) this.sendBtn.disabled = false;
-      this.doRun(prompt, filePaths);
+      this.turnRunner.runTurn(prompt, filePaths);
     } catch (e) {
       this.dispatching = false;
       if (this.sendBtn) this.sendBtn.disabled = false;
-      if (this.inputEl && !this.running) this.inputEl.disabled = false;
+      if (this.inputEl && !this.turnRunner.isRunning()) {
+        this.inputEl.disabled = false;
+      }
       new Notice(`${this.plugin.t("Error:")} ${redact((e as Error).message)}`);
     }
-  }
-
-  private doRun(prompt: string, fileAttachments: string[]): void {
-    this.lastRun = { prompt, fileAttachments: [...fileAttachments] };
-    const bubble = this.addAssistantMessage();
-    let currentActivity = this.plugin.t("Connecting to agent...");
-    bubble.setActivity(currentActivity);
-
-    this.running = true;
-    this.hadStreamError = false;
-    this.stoppedByUser = false;
-    this.lastStderr = "";
-    this.contextRunInput = 0;
-    this.setRunningUI(true);
-
-    let lastEventTime = Date.now();
-    let hasQuestion = false;
-    if (this.activityTimer !== null) clearInterval(this.activityTimer);
-    this.activityTimer = window.setInterval(() => {
-      if (!this.running) {
-        if (this.activityTimer !== null) {
-          clearInterval(this.activityTimer);
-          this.activityTimer = null;
-        }
-        return;
-      }
-      const idleSec = Math.floor((Date.now() - lastEventTime) / 1000);
-      const agoLabel = substitute(
-        this.plugin.t("last update $1s ago"),
-        idleSec
-      );
-      if (idleSec >= 20) {
-        const stuck = this.plugin.t("Possibly stuck");
-        bubble.setActivity(`${currentActivity} · ${agoLabel} (${stuck})`, true);
-      } else if (idleSec >= 6) {
-        bubble.setActivity(`${currentActivity} · ${agoLabel}`);
-      }
-    }, 2000);
-
-    const mySeq = ++this.runSeq;
-    const isCurrent = () => this.runSeq === mySeq;
-    const runner = this.getRunner();
-    const proc = runner.runStream(
-      {
-        prompt,
-        fileAttachments,
-        sessionId: this.viewSession,
-      },
-      {
-        onSession: (id) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          const prev = this.viewSession;
-          if (prev !== id) {
-            this.viewSession = id;
-            this.plugin.settings.sessionId = id;
-            if (!this.plugin.settings.sessionEngines) {
-              this.plugin.settings.sessionEngines = {};
-            }
-            this.plugin.settings.sessionEngines[id] = runner.id;
-            void this.plugin.saveSettings(false);
-            void this.populateSessionSelect();
-          }
-          if (this.pendingUser) {
-            void this.plugin.appendHistory(id, {
-              role: "user",
-              text: this.pendingUser.text,
-              contextLabel: this.pendingUser.contextLabel,
-            });
-            this.pendingUser = null;
-          }
-        },
-        onActivity: (activity) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          currentActivity = activity;
-          bubble.setActivity(activity);
-        },
-        onText: (text) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          currentActivity = this.plugin.t("Writing response...");
-          bubble.setActivity(currentActivity);
-          bubble.setText(text);
-        },
-        onReasoning: (text) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          currentActivity = this.plugin.t("Thinking...");
-          bubble.setActivity(currentActivity);
-          bubble.setReasoning(text);
-        },
-        onStep: (step) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          bubble.addStep(step);
-        },
-        onQuestion: (questions) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          hasQuestion = true;
-          currentActivity = this.plugin.t("Waiting for your answer...");
-          bubble.setActivity(currentActivity);
-          bubble.addQuestions(questions);
-        },
-        onFinish: (info) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          bubble.setFinish(info);
-          this.addStats(info);
-          if (info.tokens) {
-            const stepContextTokens =
-              (info.tokens.input ?? 0) +
-              (info.tokens.cache?.read ?? 0) +
-              (info.tokens.cache?.write ?? 0);
-            if (stepContextTokens > 0) {
-              this.contextRunInput = stepContextTokens;
-              this.contextUsed = Math.max(
-                this.contextBaseInput,
-                this.contextRunInput
-              );
-              this.updateContextUsage();
-            }
-          }
-        },
-        onError: (err) => {
-          if (!isCurrent()) return;
-          lastEventTime = Date.now();
-          this.hadStreamError = true;
-          this.handleStreamError(err);
-        },
-        onRaw: (line) => {
-          if (!isCurrent()) return;
-          this.lastStderr = line;
-        },
-        onDone: (code) => {
-          if (this.stopFallbackTimer !== null) {
-            clearTimeout(this.stopFallbackTimer);
-            this.stopFallbackTimer = null;
-          }
-          if (this.activityTimer !== null) {
-            clearInterval(this.activityTimer);
-            this.activityTimer = null;
-          }
-          bubble.finalize();
-          if (!isCurrent()) return;
-          if (this.currentProc === proc) this.currentProc = null;
-
-          this.running = false;
-          this.setRunningUI(false);
-
-          const snap = bubble.getSnapshot();
-          const hasResponse = Boolean(snap.text.trim()) || hasQuestion;
-          const currentSession = this.viewSession;
-          if (currentSession && snap.text.trim()) {
-            void this.plugin.appendHistory(currentSession, {
-              role: "assistant",
-              text: snap.text,
-              reasoning: snap.reasoning || undefined,
-              tokens: snap.tokens,
-              cost: snap.cost,
-            });
-          }
-
-          const failed = (code !== 0 && !hasResponse) || this.hadStreamError;
-          if (failed && !this.stoppedByUser) {
-            this.handleProcessFailure(code);
-          }
-          const wasStoppedByUser = this.stoppedByUser;
-          this.stoppedByUser = false;
-          this.pendingUser = null;
-          void this.populateSessionSelect();
-
-          const queued = this.pendingQueuedAnswer;
-          this.pendingQueuedAnswer = null;
-          if (queued) {
-            void this.refreshContext();
-            void this.dispatchPrompt(queued);
-            return;
-          }
-
-          void this.refreshContext().then(() => {
-            if (
-              !failed &&
-              !wasStoppedByUser &&
-              !hasQuestion &&
-              this.viewSession &&
-              this.plugin.settings.autoContinueOnLimit &&
-              this.contextLimit > 0 &&
-              this.contextUsed >= this.contextLimit * 0.92 &&
-              !this.running
-            ) {
-              new Notice(
-                this.plugin.t(
-                  "Context limit reached: generating summary for a new session..."
-                )
-              );
-              this.continueInNewSession();
-            }
-          });
-        },
-      }
-    );
-
-    this.currentProc = proc;
   }
 
   private addUserMessage(text: string, ctxLabel?: string): void {
@@ -1455,7 +1033,7 @@ export class ChatView extends ItemView {
       (t) => this.copyText(t),
       (total, input, output, cost) =>
         this.fmtTokens(total, input, output, cost, this.sessionEngine()),
-      (formattedAnswer) => this.handleQuestionAnswer(formattedAnswer),
+      (formattedAnswer) => this.turnRunner.handleQuestionAnswer(formattedAnswer),
       this.assistantIcon(),
       this.plugin.settings.showThinking
     );
@@ -1463,17 +1041,6 @@ export class ChatView extends ItemView {
     this.activeBubble = bubble;
     this.scrollToBottom();
     return bubble;
-  }
-
-  private handleQuestionAnswer(formattedAnswer: string): void {
-    if (!formattedAnswer.trim()) return;
-    if (this.running) {
-      this.pendingQueuedAnswer = formattedAnswer;
-      this.stoppedByUser = true;
-      this.currentProc?.abort();
-    } else {
-      void this.dispatchPrompt(formattedAnswer);
-    }
   }
 
   private addErrorBubble(msg: string): void {
@@ -1497,63 +1064,6 @@ export class ChatView extends ItemView {
           `${this.plugin.t("Error:")} ${redact((e as Error)?.message || String(e))}`
         );
       });
-  }
-
-  private handleStreamError(err: string): void {
-    if (!this.plugin.settings.autoApprove && isPermissionError(err)) {
-      this.renderPermissionError(err);
-      return;
-    }
-    const isImageError =
-      /does not support image/i.test(err) ||
-      /multimodal/i.test(err) ||
-      /image.*not supported/i.test(err);
-    if (isImageError) {
-      this.addErrorBubble(
-        this.plugin.t(
-          "The selected model does not support images. Remove the " +
-            "attached image or choose a multimodal (vision) model " +
-            "from the Model menu."
-        )
-      );
-      return;
-    }
-    const isSessionMissing =
-      /session.*not found/i.test(err) ||
-      /no such session/i.test(err) ||
-      /session does not exist/i.test(err);
-    if (isSessionMissing) {
-      this.addErrorBubble(
-        this.plugin.t(
-          "The saved session no longer exists: a new one will be " +
-            "created, resend the message."
-        )
-      );
-      if (this.viewSession && this.plugin.settings.sessionEngines) {
-        delete this.plugin.settings.sessionEngines[this.viewSession];
-      }
-      this.viewSession = "";
-      this.plugin.settings.sessionId = "";
-      void this.plugin.saveSettings(false);
-      void this.populateSessionSelect();
-      return;
-    }
-    this.addErrorBubble(err);
-  }
-
-  private handleProcessFailure(code: number): void {
-    if (this.hadStreamError) return;
-    const rawDetail = this.lastStderr.trim().replace(/\s+/g, " ").slice(0, 300);
-    const detail = redact(rawDetail);
-    if (!this.plugin.settings.autoApprove && isPermissionError(rawDetail)) {
-      this.renderPermissionError(detail);
-      return;
-    }
-    const exitKey =
-      "The agent process exited with code $1. Check the binary path " +
-      "and the model in the settings.";
-    const base = substitute(this.plugin.t(exitKey), code);
-    this.addErrorBubble(detail ? `${base} (${detail})` : base);
   }
 
   loadHistoryForSession(sessionId: string): void {
@@ -1624,24 +1134,14 @@ export class ChatView extends ItemView {
     cost?: number,
     engine?: EngineType
   ): string {
-    const locale = this.plugin.settings.language === "it" ? "it-IT" : "en-US";
-    const tokLbl = this.plugin.t("Token:");
-    const inLbl = this.plugin.t("in");
-    const outLbl = this.plugin.t("out");
-    const totStr = total.toLocaleString(locale);
-    const inStr = input.toLocaleString(locale);
-    const outStr = output.toLocaleString(locale);
-    const parts = [
-      `${tokLbl} ${totStr} (${inStr} ${inLbl} / ${outStr} ${outLbl})`,
-    ];
-    const provider = this.plugin.registry.get(engine ?? this.sessionEngine());
-    if (provider?.included) {
-      const inc = this.plugin.t("included");
-      parts.push(provider.costNote ? `(${provider.costNote})` : `(${inc})`);
-    } else if (typeof cost === "number" && cost > 0) {
-      parts.push(`${this.plugin.t("Cost:")} ${cost.toFixed(4)} $`);
-    }
-    return parts.join(" · ");
+    return formatTokenSummary(
+      this.plugin,
+      total,
+      input,
+      output,
+      cost,
+      engine ?? this.sessionEngine()
+    );
   }
 
   private setRunningUI(running: boolean): void {
@@ -1666,11 +1166,10 @@ export class ChatView extends ItemView {
   }
 
   scheduleScroll(): void {
-    if (!this.autoScrollEnabled) return;
-    if (this.renderTimer !== null) clearTimeout(this.renderTimer);
+    if (!this.autoScrollEnabled || this.renderTimer !== null) return;
     this.renderTimer = window.setTimeout(() => {
       this.renderTimer = null;
       if (this.autoScrollEnabled) this.scrollToBottom(false);
-    }, 150);
+    }, 120);
   }
 }
