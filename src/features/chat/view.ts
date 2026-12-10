@@ -1,6 +1,7 @@
 import {
   Component,
   ItemView,
+  Menu,
   Notice,
   WorkspaceLeaf,
   setIcon,
@@ -22,6 +23,12 @@ import {
   type AgentItem,
 } from "../../shared/modals";
 import { openProviderModelPicker } from "../../shared/modelPicker";
+import {
+  applyBaseModelChoice,
+  applyEffortChoice,
+  formatEffortLabel,
+  resolveActiveModelState,
+} from "../../core/modelCatalog";
 import { renderAgentIcon } from "../../shared/agentIcons";
 import type { TurnContext, SessionStats } from "./types";
 import {
@@ -56,6 +63,7 @@ export class ChatView extends ItemView {
   private deleteBtn!: HTMLButtonElement;
   private agentBtn!: HTMLButtonElement;
   private modelBtn!: HTMLButtonElement;
+  private effortBtn!: HTMLButtonElement;
   private sendBtn!: HTMLButtonElement;
   private stopBtn!: HTMLButtonElement;
   private statsBar!: HTMLElement;
@@ -180,6 +188,27 @@ export class ChatView extends ItemView {
         this.loadHistoryForSession(this.viewSession);
       }
     });
+    this.warmActiveModelCatalog();
+  }
+
+  private warmActiveModelCatalog(): void {
+    const provider = this.getRunner();
+    const { isFresh } = this.plugin.getCatalogSnapshot(provider);
+    if (isFresh || !provider.listModelCatalog) return;
+    if (provider.isAvailable && !provider.isAvailable()) return;
+    void provider
+      .listModelCatalog(false)
+      .then((entries) => {
+        if (entries.length > 0) {
+          this.plugin.saveModelCatalog(provider, entries);
+          if (!this.closed && this.sessionEngine() === provider.id) {
+            this.updateModelBtn();
+          }
+        }
+      })
+      .catch(() => {
+        // Silent background pre-warm
+      });
   }
 
   onClose(): Promise<void> {
@@ -789,7 +818,13 @@ export class ChatView extends ItemView {
       cls: "opencode-model-btn",
       attr: { type: "button" },
     });
-    this.modelBtn.addEventListener("click", () => void this.openModelList());
+    this.modelBtn.addEventListener("click", () => this.openModelList());
+
+    this.effortBtn = selectorGroup.createEl("button", {
+      cls: "opencode-effort-btn hidden",
+      attr: { type: "button", "aria-haspopup": "menu" },
+    });
+    this.effortBtn.addEventListener("click", (e) => this.openEffortMenu(e));
 
     this.updateModelBtn();
 
@@ -843,7 +878,16 @@ export class ChatView extends ItemView {
     const engine = this.sessionEngine();
     const provider = this.plugin.registry.get(engine);
     const shortName = provider?.descriptor.shortName || engine;
-    const m = this.activeModelFor(engine);
+    const cfg = this.plugin.getEngineConfig(engine);
+    const catalog = provider
+      ? this.plugin.getCatalogSnapshot(provider).entries
+      : [];
+    const activeState = resolveActiveModelState(
+      engine,
+      cfg,
+      provider?.descriptor.defaultModel || "",
+      catalog
+    );
 
     if (this.agentBtn) {
       this.agentBtn.empty();
@@ -863,22 +907,19 @@ export class ChatView extends ItemView {
     if (this.modelBtn) {
       this.modelBtn.empty();
       const iconEl = this.modelBtn.createSpan({ cls: "opencode-chip-icon" });
-      setIcon(iconEl, "cpu");
+      const isOrch = /orchestrator/i.test(activeState.baseId);
+      setIcon(iconEl, isOrch ? "git-fork" : "cpu");
 
-      const slashIdx = m.indexOf("/");
-      const shortModel =
-        m && slashIdx > 0 ? m.slice(slashIdx + 1) : m || this.plugin.t("Default");
-      const vendor = m && slashIdx > 0 ? m.slice(0, slashIdx) : "";
-
-      if (vendor) {
+      if (activeState.vendor) {
         this.modelBtn.createSpan({
-          text: vendor,
+          text: activeState.vendor,
           cls: "opencode-chip-vendor",
         });
       }
 
+      const rawLabel = activeState.displayLabel || this.plugin.t("Default");
       const display =
-        shortModel.length > 26 ? shortModel.slice(0, 24) + "…" : shortModel;
+        rawLabel.length > 26 ? rawLabel.slice(0, 24) + "…" : rawLabel;
       this.modelBtn.createSpan({
         text: display,
         cls: "opencode-chip-text",
@@ -886,9 +927,91 @@ export class ChatView extends ItemView {
 
       const chevEl = this.modelBtn.createSpan({ cls: "opencode-chip-chevron" });
       setIcon(chevEl, "chevron-down");
-      const modelTitle = `${this.plugin.t("Model")}: ${m || this.plugin.t("(CLI default)")}`;
+      const modelTitle = `${this.plugin.t("Model")}: ${activeState.rawModelId || this.plugin.t("(CLI default)")}`;
       this.modelBtn.setAttribute("title", modelTitle);
       this.modelBtn.setAttribute("aria-label", modelTitle);
+    }
+
+    if (this.effortBtn) {
+      this.effortBtn.empty();
+      if (!activeState.supportsEffort) {
+        this.effortBtn.addClass("hidden");
+      } else {
+        this.effortBtn.removeClass("hidden");
+        const iconEl = this.effortBtn.createSpan({ cls: "opencode-chip-icon" });
+        setIcon(iconEl, "gauge");
+        const effLabel = formatEffortLabel(activeState.effort, (s) =>
+          this.plugin.t(s)
+        );
+        this.effortBtn.createSpan({
+          text: effLabel,
+          cls: "opencode-chip-text",
+        });
+        const chevEl = this.effortBtn.createSpan({
+          cls: "opencode-chip-chevron",
+        });
+        setIcon(chevEl, "chevron-down");
+        const effTitle = `${this.plugin.t("Effort")}: ${effLabel}`;
+        this.effortBtn.setAttribute("title", effTitle);
+        this.effortBtn.setAttribute("aria-label", effTitle);
+      }
+    }
+  }
+
+  private openEffortMenu(ev: MouseEvent): void {
+    const engine = this.sessionEngine();
+    const provider = this.plugin.registry.resolveProvider(engine);
+    const cfg = this.plugin.getEngineConfig(engine);
+    const catalog = this.plugin.getCatalogSnapshot(provider).entries;
+    const state = resolveActiveModelState(
+      engine,
+      cfg,
+      provider.descriptor.defaultModel,
+      catalog
+    );
+    if (!state.supportsEffort) return;
+
+    const t = (s: string) => this.plugin.t(s);
+    const menu = new Menu();
+
+    const applyAndSave = (effortValue: string) => {
+      applyEffortChoice(
+        engine,
+        cfg,
+        provider.descriptor.defaultModel,
+        effortValue,
+        catalog
+      );
+      void this.plugin.saveSettings();
+      this.updateModelBtn();
+      this.updateStatsBar();
+      const label = formatEffortLabel(effortValue, t);
+      new Notice(`${t("Effort set:")} ${label}`);
+    };
+
+    if (state.allowDefaultEffort) {
+      menu.addItem((item) =>
+        item
+          .setTitle(t("Default"))
+          .setChecked(state.effort === "")
+          .onClick(() => applyAndSave(""))
+      );
+    }
+
+    for (const level of state.availableEfforts) {
+      menu.addItem((item) =>
+        item
+          .setTitle(formatEffortLabel(level, t))
+          .setChecked(state.effort.toLowerCase() === level.toLowerCase())
+          .onClick(() => applyAndSave(level))
+      );
+    }
+
+    const rect = this.effortBtn.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      menu.showAtPosition({ x: rect.left, y: rect.top });
+    } else {
+      menu.showAtMouseEvent(ev);
     }
   }
 
@@ -927,6 +1050,7 @@ export class ChatView extends ItemView {
         this.loadHistoryForSession("");
         void this.plugin.saveSettings();
         void this.populateSessionSelect();
+        this.warmActiveModelCatalog();
       } else {
         void this.plugin.saveSettings();
         this.updateModelBtn();
@@ -940,13 +1064,19 @@ export class ChatView extends ItemView {
     }).open();
   }
 
-  private async openModelList(): Promise<void> {
+  private openModelList(): void {
     const activeEngine = this.sessionEngine();
     const provider = this.plugin.registry.resolveProvider(activeEngine);
 
-    await openProviderModelPicker(this.app, this.plugin, provider, (item) => {
+    openProviderModelPicker(this.app, this.plugin, provider, (item) => {
       const cfg = this.plugin.getEngineConfig(activeEngine);
-      cfg.model = item.id;
+      const entry = item.entry ?? {
+        id: item.id,
+        label: item.label || item.id,
+        efforts: item.efforts,
+        contextLimit: item.contextLimit,
+      };
+      const applied = applyBaseModelChoice(activeEngine, cfg, entry);
       if (this.viewSession) {
         if (!this.plugin.settings.sessionEngines) {
           this.plugin.settings.sessionEngines = {};
@@ -959,8 +1089,11 @@ export class ChatView extends ItemView {
       this.contextLimit = 0;
       void this.refreshContext();
       const shownModel = item.label || item.id;
+      const effSuffix = applied.effort
+        ? ` · ${formatEffortLabel(applied.effort, (s) => this.plugin.t(s))}`
+        : "";
       const setPrefix = this.plugin.t("Model set:");
-      new Notice(`${setPrefix} ${shownModel} (${item.provider})`);
+      new Notice(`${setPrefix} ${shownModel}${effSuffix}`);
     });
   }
 

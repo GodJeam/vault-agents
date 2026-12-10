@@ -44,6 +44,11 @@ try {
                   open() {}
                   close() {}
                 },
+                Menu: class Menu {
+                  addItem(cb) { cb({ setTitle() { return this; }, setChecked() { return this; }, onClick() { return this; } }); return this; }
+                  showAtPosition() {}
+                  showAtMouseEvent() {}
+                },
                 SuggestModal: class SuggestModal {},
                 ItemView: class ItemView {},
                 Plugin: class Plugin {},

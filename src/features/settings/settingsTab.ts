@@ -10,6 +10,12 @@ import {
   confirmAutoApproveModal,
 } from "../../shared/modals";
 import { openProviderModelPicker } from "../../shared/modelPicker";
+import {
+  applyBaseModelChoice,
+  applyEffortChoice,
+  formatEffortLabel,
+  resolveActiveModelState,
+} from "../../core/modelCatalog";
 import { substitute, type Language } from "../../i18n";
 import { SETTING_BOUNDS, clampInt, type EngineType } from "../../core/types";
 import type { AgentProvider } from "../../core/provider";
@@ -118,11 +124,23 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
       );
     }
 
-    const curModel = activeCfg.model || activeDesc.defaultModel;
+    const catalogSnapshot = this.plugin.getCatalogSnapshot(activeProvider).entries;
+    const activeModelState = resolveActiveModelState(
+      activeDesc.id,
+      activeCfg,
+      activeDesc.defaultModel,
+      catalogSnapshot
+    );
+    const curModel = activeModelState.rawModelId;
     const defaultLabel = substitute(
       t("(default from $1)"),
       activeDesc.shortName
     );
+    const badgeText = activeModelState.displayLabel
+      ? activeModelState.supportsEffort && activeModelState.effort
+        ? `${activeModelState.displayLabel} (${formatEffortLabel(activeModelState.effort, t)})`
+        : activeModelState.displayLabel
+      : defaultLabel;
     const modelSetting = new Setting(containerEl)
       .setName(t("Model"))
       .setDesc(t(activeDesc.modelDesc));
@@ -131,7 +149,7 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
       cls:
         "opencode-settings-model-badge" +
         (curModel ? "" : " is-default"),
-      text: curModel || defaultLabel,
+      text: badgeText,
     });
     badgeEl.setAttribute("title", curModel || defaultLabel);
 
@@ -140,7 +158,7 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
         .setButtonText(t("Select model..."))
         .setCta()
         .onClick(() => {
-          void this.openProviderModelModal(activeProvider);
+          this.openProviderModelModal(activeProvider);
         })
     );
 
@@ -169,6 +187,18 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
           }
           dd.setValue(activeCfg.options[opt.key] || opt.default);
           dd.onChange(async (val) => {
+            if (activeDesc.id === "antigravity" && opt.key === "effort") {
+              applyEffortChoice(
+                activeDesc.id,
+                activeCfg,
+                activeDesc.defaultModel,
+                val,
+                catalogSnapshot
+              );
+              await this.plugin.saveSettings();
+              this.display();
+              return;
+            }
             activeCfg.options[opt.key] = val;
             await this.plugin.saveSettings();
           });
@@ -653,16 +683,25 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
     ).open();
   }
 
-  private async openProviderModelModal(provider: AgentProvider): Promise<void> {
+  private openProviderModelModal(provider: AgentProvider): void {
     const t = (s: string) => this.plugin.t(s);
     const cfg = this.plugin.getEngineConfig(provider.id);
 
-    await openProviderModelPicker(this.app, this.plugin, provider, async (item) => {
-      cfg.model = item.id;
+    openProviderModelPicker(this.app, this.plugin, provider, async (item) => {
+      const entry = item.entry ?? {
+        id: item.id,
+        label: item.label || item.id,
+        efforts: item.efforts,
+        contextLimit: item.contextLimit,
+      };
+      const applied = applyBaseModelChoice(provider.id, cfg, entry);
       await this.plugin.saveSettings();
       this.display();
       const shownModel = item.label || item.id;
-      new Notice(`${t("Model set:")} ${shownModel} (${item.provider})`);
+      const effSuffix = applied.effort
+        ? ` · ${formatEffortLabel(applied.effort, t)}`
+        : "";
+      new Notice(`${t("Model set:")} ${shownModel}${effSuffix}`);
     });
   }
 }

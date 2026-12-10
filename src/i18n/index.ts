@@ -385,6 +385,9 @@ export const IT_TRANSLATIONS = {
   "Models refreshed.": "Modelli aggiornati.",
   "All": "Tutti",
   "Models": "Modelli",
+  "Orchestrators": "Orchestrator",
+  "Effort": "Effort",
+  "Effort set:": "Effort impostato:",
   "No matching models found.": "Nessun modello corrispondente trovato.",
   "Auto-continue on context limit": "Continua automaticamente al limite del contesto",
   "Automatically summarize and prepare a new session when context usage exceeds 92%.":

@@ -1,7 +1,8 @@
 import { App, Modal, Notice, SuggestModal, setIcon } from "obsidian";
 import type { TFile } from "obsidian";
 import type VaultAgentsPlugin from "../main";
-import type { EngineType } from "../core/types";
+import type { EngineType, ModelCatalogEntry } from "../core/types";
+import { formatContextBadge } from "../core/modelCatalog";
 import { substitute } from "../i18n";
 import { redact } from "../core/redact";
 import { renderAgentIcon } from "./agentIcons";
@@ -153,6 +154,10 @@ export interface ModelItem {
   label?: string;
   engine: EngineType;
   provider: string;
+  group?: string;
+  contextLimit?: number;
+  efforts?: string[];
+  entry?: ModelCatalogEntry;
   isActive: boolean;
   isDefault?: boolean;
   isCustom?: boolean;
@@ -197,6 +202,7 @@ export function fuzzyMatchScore(query: string, haystack: string): number {
 function modelGroupKey(item: ModelItem): string {
   if (item.isDefault) return "__default__";
   if (item.isCustom) return "__custom__";
+  if (item.group) return item.group;
   const slash = item.id.indexOf("/");
   if (slash > 0) return item.id.slice(0, slash);
   return item.provider || "__other__";
@@ -213,6 +219,8 @@ export class ModelSuggestModal extends Modal {
   private flatVisible: ModelItem[] = [];
   private rowEls: HTMLElement[] = [];
   private selectedIndex = 0;
+  private loading = false;
+  private closed = false;
 
   constructor(
     app: App,
@@ -225,7 +233,33 @@ export class ModelSuggestModal extends Modal {
     super(app);
   }
 
+  setLoading(loading: boolean): void {
+    this.loading = loading;
+    if (this.closed) return;
+    if (this.refreshBtn) {
+      this.refreshBtn.disabled = loading;
+      this.refreshBtn.toggleClass("is-loading", loading);
+    }
+    if (this.listEl && this.items.length === 0) {
+      this.renderList();
+    }
+  }
+
+  setItems(items: ModelItem[]): void {
+    this.items = items;
+    if (this.closed || !this.listEl) return;
+    if (
+      this.activeFilter !== "all" &&
+      !this.availableVendors().includes(this.activeFilter)
+    ) {
+      this.activeFilter = "all";
+    }
+    this.renderChips();
+    this.renderList();
+  }
+
   onOpen(): void {
+    this.closed = false;
     const t = (s: string) => this.plugin.t(s);
     const provider = this.plugin.registry.get(this.activeEngine);
     const agentName = provider?.descriptor.shortName || this.activeEngine;
@@ -252,13 +286,14 @@ export class ModelSuggestModal extends Modal {
     if (this.onRefresh) {
       const refreshTitle = t("Refresh models from CLI");
       this.refreshBtn = searchRow.createEl("button", {
-        cls: "va-model-refresh-btn",
+        cls: "va-model-refresh-btn" + (this.loading ? " is-loading" : ""),
         attr: {
           type: "button",
           title: refreshTitle,
           "aria-label": refreshTitle,
         },
       });
+      this.refreshBtn.disabled = this.loading;
       const iconSpan = this.refreshBtn.createSpan({ cls: "opencode-btn-icon" });
       setIcon(iconSpan, "refresh-cw");
       this.refreshBtn.createSpan({ text: t("Refresh") });
@@ -305,33 +340,25 @@ export class ModelSuggestModal extends Modal {
   }
 
   onClose(): void {
+    this.closed = true;
     this.contentEl.empty();
   }
 
   private async handleRefresh(): Promise<void> {
     if (!this.onRefresh || !this.refreshBtn) return;
-    this.refreshBtn.disabled = true;
-    this.refreshBtn.addClass("is-loading");
+    this.setLoading(true);
     try {
       const updated = await this.onRefresh();
-      this.items = updated;
-      if (
-        this.activeFilter !== "all" &&
-        !this.availableVendors().includes(this.activeFilter)
-      ) {
-        this.activeFilter = "all";
-      }
+      if (this.closed) return;
       this.selectedIndex = 0;
-      this.renderChips();
-      this.renderList();
+      this.setItems(updated);
       new Notice(this.plugin.t("Models refreshed."));
     } catch (e) {
-      new Notice(`${this.plugin.t("Error:")} ${redact((e as Error).message)}`);
-    } finally {
-      if (this.refreshBtn) {
-        this.refreshBtn.disabled = false;
-        this.refreshBtn.removeClass("is-loading");
+      if (!this.closed) {
+        new Notice(`${this.plugin.t("Error:")} ${redact((e as Error).message)}`);
       }
+    } finally {
+      this.setLoading(false);
     }
   }
 
@@ -347,10 +374,18 @@ export class ModelSuggestModal extends Modal {
       .map(([name]) => name);
   }
 
+  private groupDisplayLabel(groupKey: string): string {
+    const t = (s: string) => this.plugin.t(s);
+    if (groupKey === "__other__" || groupKey === "Models") return t("Models");
+    if (groupKey === "Orchestrators") return t("Orchestrators");
+    return groupKey;
+  }
+
   private renderChips(): void {
     this.chipsEl.empty();
     const vendors = this.availableVendors();
-    if (vendors.length <= 1) {
+    const realCount = this.items.filter((i) => !i.isDefault && !i.isCustom).length;
+    if (vendors.length <= 1 || realCount < 12) {
       this.chipsEl.addClass("hidden");
       return;
     }
@@ -363,7 +398,7 @@ export class ModelSuggestModal extends Modal {
           "va-model-chip" +
           (this.activeFilter === key ? " is-active" : ""),
         attr: { type: "button" },
-        text: key === "all" ? t("All") : key,
+        text: key === "all" ? t("All") : this.groupDisplayLabel(key),
       });
       chip.addEventListener("click", () => {
         this.activeFilter = key;
@@ -392,7 +427,7 @@ export class ModelSuggestModal extends Modal {
     } else {
       const scored: Array<{ item: ModelItem; score: number }> = [];
       for (const item of pool) {
-        const hay = `${item.id} ${item.label ?? ""} ${item.provider}`;
+        const hay = `${item.label ?? ""} ${item.id} ${item.group ?? ""}`;
         const sc = fuzzyMatchScore(q, hay);
         if (sc > 0) scored.push({ item, score: sc });
       }
@@ -404,7 +439,7 @@ export class ModelSuggestModal extends Modal {
       const exactExists = this.items.some(
         (item) => item.id.toLowerCase() === q
       );
-      if (!exactExists && /^[a-zA-Z0-9_.:/+-]+$/.test(raw)) {
+      if (!exactExists && /^[a-zA-Z0-9_.:/#+-]+$/.test(raw)) {
         const provider = this.plugin.registry.get(this.activeEngine);
         const providerLabel =
           provider?.descriptor.shortName || this.activeEngine;
@@ -413,6 +448,7 @@ export class ModelSuggestModal extends Modal {
           label: raw,
           engine: this.activeEngine,
           provider: providerLabel,
+          entry: { id: raw, label: raw },
           isActive: false,
           isCustom: true,
         });
@@ -431,12 +467,11 @@ export class ModelSuggestModal extends Modal {
     if (filtered.length === 0) {
       this.listEl.createDiv({
         cls: "va-model-empty",
-        text: t("No matching models found."),
+        text: this.loading ? t("Loading...") : t("No matching models found."),
       });
       return;
     }
 
-    // Group items while preserving order of groups (active/default first)
     const groups = new Map<string, ModelItem[]>();
     for (const item of filtered) {
       const key = modelGroupKey(item);
@@ -449,7 +484,10 @@ export class ModelSuggestModal extends Modal {
     }
 
     const searching = this.query.trim().length > 0;
-    const showGroupHeaders = groups.size > 1 || this.activeFilter === "all";
+    const realGroups = Array.from(groups.keys()).filter(
+      (k) => k !== "__default__" && k !== "__custom__"
+    );
+    const showGroupHeaders = realGroups.length > 1;
 
     for (const [groupKey, groupItems] of groups.entries()) {
       const isSpecial =
@@ -469,7 +507,7 @@ export class ModelSuggestModal extends Modal {
         setIcon(chev, isCollapsed ? "chevron-right" : "chevron-down");
         header.createSpan({
           cls: "va-model-group-name",
-          text: groupKey === "__other__" ? t("Models") : groupKey,
+          text: this.groupDisplayLabel(groupKey),
         });
         header.createSpan({
           cls: "va-model-group-count",
@@ -494,7 +532,7 @@ export class ModelSuggestModal extends Modal {
         const row = this.listEl.createDiv({
           cls: "opencode-model-suggest-item va-model-row",
         });
-        this.renderModelRow(item, row);
+        this.renderModelRow(item, row, searching);
         row.addEventListener("click", () => this.pickItem(item));
         row.addEventListener("mouseenter", () => {
           this.selectedIndex = idx;
@@ -524,19 +562,18 @@ export class ModelSuggestModal extends Modal {
     this.onPick(item);
   }
 
-  private renderModelRow(item: ModelItem, el: HTMLElement): void {
+  private renderModelRow(
+    item: ModelItem,
+    el: HTMLElement,
+    searching: boolean
+  ): void {
     const t = (s: string) => this.plugin.t(s);
     if (item.isActive) el.addClass("is-selected");
 
     const slashIdx = item.id.indexOf("/");
-    const vendorPrefix =
-      !item.isDefault && !item.isCustom && slashIdx > 0
-        ? item.id.slice(0, slashIdx)
-        : "";
-    const shortModelName =
-      vendorPrefix && slashIdx > 0
-        ? item.id.slice(slashIdx + 1)
-        : item.label || item.id;
+    const shortId = slashIdx > 0 ? item.id.slice(slashIdx + 1) : item.id;
+    const displayName = item.label || shortId;
+    const isOrch = item.group === "Orchestrators" || /orchestrator/i.test(item.id);
 
     const titleEl = el.createDiv({ cls: "opencode-model-suggest-title" });
     const leftEl = titleEl.createDiv({ cls: "opencode-model-suggest-left" });
@@ -544,21 +581,29 @@ export class ModelSuggestModal extends Modal {
     const iconEl = leftEl.createSpan({ cls: "opencode-model-suggest-icon" });
     setIcon(
       iconEl,
-      item.isDefault ? "sparkles" : item.isCustom ? "edit-3" : "cpu"
+      item.isDefault
+        ? "sparkles"
+        : item.isCustom
+          ? "edit-3"
+          : isOrch
+            ? "git-fork"
+            : "cpu"
     );
 
     leftEl.createSpan({
-      text: shortModelName,
+      text: displayName,
       cls: "opencode-model-suggest-name",
     });
 
     const rightEl = titleEl.createDiv({ cls: "opencode-model-suggest-right" });
-    if (vendorPrefix) {
+    const ctxBadge = formatContextBadge(item.contextLimit);
+    if (ctxBadge) {
       rightEl.createSpan({
-        text: vendorPrefix,
-        cls: "opencode-suggest-badge opencode-suggest-badge--vendor",
+        text: ctxBadge,
+        cls: "opencode-suggest-badge opencode-suggest-badge--muted",
       });
-    } else if (item.isDefault) {
+    }
+    if (item.isDefault) {
       rightEl.createSpan({
         text: t("Default"),
         cls: "opencode-suggest-badge opencode-suggest-badge--accent",
@@ -574,21 +619,17 @@ export class ModelSuggestModal extends Modal {
       rightEl.createSpan({ text: "✓", cls: "opencode-model-suggest-check" });
     }
 
-    const subTextParts: string[] = [];
-    if (vendorPrefix) {
-      subTextParts.push(item.id);
-    } else {
-      subTextParts.push(item.provider);
+    // Show compact raw ID only when searching or when the display label differs
+    // from the short ID (keeps rows clean and free of redundant provider noise).
+    const showSubId =
+      !item.isDefault &&
+      !item.isCustom &&
+      (searching || displayName.toLowerCase() !== shortId.toLowerCase());
+    if (showSubId) {
+      el.createDiv({
+        cls: "va-model-row-id",
+        text: searching ? item.id : shortId,
+      });
     }
-    if (item.isActive) {
-      subTextParts.push(t("active model"));
-    }
-
-    el.createDiv({
-      cls:
-        "opencode-model-suggest-desc " +
-        `opencode-model-suggest-desc--${item.engine}`,
-      text: subTextParts.join(" · "),
-    });
   }
 }

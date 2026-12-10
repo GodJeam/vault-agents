@@ -1051,7 +1051,8 @@
 }
 
 .opencode-agent-btn,
-.opencode-model-btn {
+.opencode-model-btn,
+.opencode-effort-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1069,6 +1070,10 @@
     background 0.15s ease,
     border-color 0.15s ease,
     box-shadow 0.15s ease;
+}
+
+.opencode-effort-btn.hidden {
+  display: none;
 }
 
 .opencode-agent-btn {
@@ -1090,7 +1095,8 @@
 }
 
 .opencode-agent-btn:hover,
-.opencode-model-btn:hover {
+.opencode-model-btn:hover,
+.opencode-effort-btn:hover {
   background: var(--background-modifier-hover);
   border-color: var(--interactive-accent);
 }
@@ -1563,6 +1569,18 @@
 .va-model-row {
   border-radius: var(--radius-s);
   cursor: pointer;
+  padding: 6px 8px;
+}
+
+.va-model-row-id {
+  font-family: var(--font-monospace);
+  font-size: 0.72rem;
+  color: var(--text-faint);
+  margin-left: 22px;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .va-model-row:hover,
