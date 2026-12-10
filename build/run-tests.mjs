@@ -1,20 +1,32 @@
 import esbuild from "esbuild";
 import { spawnSync } from "child_process";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, readdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { builtinModules as builtins } from "node:module";
 
+const testDir = "test";
+const testEntries = readdirSync(testDir)
+  .filter((f) => f.endsWith(".test.ts"))
+  .sort()
+  .map((f) => join(testDir, f));
+
+if (testEntries.length === 0) {
+  console.error("No *.test.ts files found in test/");
+  process.exit(1);
+}
+
 const tmp = mkdtempSync(join(tmpdir(), "vault-agents-test-"));
-const outfile = join(tmp, "suite.test.cjs");
 
 try {
   await esbuild.build({
-    entryPoints: ["test/suite.test.ts"],
+    entryPoints: testEntries,
     bundle: true,
     platform: "node",
     format: "cjs",
     target: "node20",
+    outdir: tmp,
+    outExtension: { ".js": ".cjs" },
     external: [...builtins, ...builtins.map((b) => `node:${b}`)],
     plugins: [
       {
@@ -72,11 +84,14 @@ try {
         },
       },
     ],
-    outfile,
     logLevel: "warning",
   });
 
-  const res = spawnSync(process.execPath, ["--test", outfile], {
+  const compiled = testEntries.map((entry) =>
+    join(tmp, entry.replace(/^test[\\/]/, "").replace(/\.ts$/, ".cjs"))
+  );
+
+  const res = spawnSync(process.execPath, ["--test", ...compiled], {
     stdio: "inherit",
     cwd: process.cwd(),
   });
