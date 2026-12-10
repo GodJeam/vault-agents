@@ -128,6 +128,8 @@ export class AssistantBubble {
   private stepManager: StepManager;
   private rawText = "";
   private rawReasoning = "";
+  private lastRenderedText: string | null = null;
+  private lastRenderedReasoning: string | null = null;
   private turnInput = 0;
   private turnOutput = 0;
   private turnReasoning = 0;
@@ -267,6 +269,7 @@ export class AssistantBubble {
   }
 
   setText(text: string): void {
+    if (text === this.rawText) return;
     this.rawText = text;
     if (text.trim()) {
       this.contentEl.removeClass("hidden");
@@ -281,13 +284,16 @@ export class AssistantBubble {
       this.clearRenderChild();
       this.contentEl.empty();
       this.contentEl.textContent = text;
+      this.lastRenderedText = text;
     }
     this.onScrollRequest();
   }
 
   private scheduleRender(): void {
-    if (this.renderTimer !== null) clearTimeout(this.renderTimer);
-    this.renderTimer = window.setTimeout(() => this.flushRender(), 120);
+    // Trailing throttle (not debounce) so fast token streams paint smoothly
+    // every ~100ms instead of stalling until a pause in output.
+    if (this.renderTimer !== null) return;
+    this.renderTimer = window.setTimeout(() => this.flushRender(), 100);
   }
 
   private flushRender(): void {
@@ -295,6 +301,10 @@ export class AssistantBubble {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
     }
+    if (this.rawText === this.lastRenderedText) {
+      return;
+    }
+    this.lastRenderedText = this.rawText;
     if (this.rawText.length > 30000) {
       this.clearRenderChild();
       this.contentEl.empty();
@@ -303,6 +313,7 @@ export class AssistantBubble {
     }
     this.contentEl.empty();
     if (this.rawText.trim()) {
+      this.contentEl.removeClass("hidden");
       const child = this.nextRenderChild();
       void MarkdownRenderer.render(
         this.app,
@@ -313,10 +324,12 @@ export class AssistantBubble {
       );
     } else {
       this.clearRenderChild();
+      this.contentEl.addClass("hidden");
     }
   }
 
   setReasoning(text: string): void {
+    if (text === this.rawReasoning) return;
     this.rawReasoning = text;
     if (!this.showThinking || !text.trim()) {
       this.reasoningEl.addClass("hidden");
@@ -338,10 +351,10 @@ export class AssistantBubble {
   }
 
   private scheduleReasoningRender(): void {
-    if (this.reasoningTimer !== null) clearTimeout(this.reasoningTimer);
+    if (this.reasoningTimer !== null) return;
     this.reasoningTimer = window.setTimeout(
       () => this.flushReasoningRender(),
-      120
+      100
     );
   }
 
@@ -350,6 +363,10 @@ export class AssistantBubble {
       clearTimeout(this.reasoningTimer);
       this.reasoningTimer = null;
     }
+    if (this.rawReasoning === this.lastRenderedReasoning) {
+      return;
+    }
+    this.lastRenderedReasoning = this.rawReasoning;
     const MAX = 50000;
     const shown =
       this.rawReasoning.length > MAX
@@ -437,32 +454,12 @@ export class AssistantBubble {
   finalize(): void {
     this.isFinalized = true;
     this.stopElapsedClock();
-    if (this.renderTimer !== null) {
-      clearTimeout(this.renderTimer);
-      this.renderTimer = null;
-    }
     if (this.reasoningTimer !== null) {
       this.flushReasoningRender();
     }
     this.activityBarEl.addClass("hidden");
-    this.contentEl.empty();
-    if (this.rawText.trim()) {
-      this.contentEl.removeClass("hidden");
-      if (this.rawText.length <= 30000) {
-        const child = this.nextRenderChild();
-        void MarkdownRenderer.render(
-          this.app,
-          neutralizeRemoteMarkdown(this.rawText),
-          this.contentEl,
-          this.app.workspace.getActiveFile()?.path ?? "",
-          child
-        );
-      } else {
-        this.clearRenderChild();
-        this.contentEl.textContent = this.rawText;
-      }
-    } else {
-      this.clearRenderChild();
+    this.flushRender();
+    if (!this.rawText.trim()) {
       this.contentEl.addClass("hidden");
     }
     this.stepManager.finalize();

@@ -1824,11 +1824,10 @@ export class ChatView extends ItemView {
   }
 
   scheduleScroll(): void {
-    if (!this.autoScrollEnabled) return;
-    if (this.renderTimer !== null) clearTimeout(this.renderTimer);
+    if (!this.autoScrollEnabled || this.renderTimer !== null) return;
     this.renderTimer = window.setTimeout(() => {
       this.renderTimer = null;
       if (this.autoScrollEnabled) this.scrollToBottom(false);
-    }, 150);
+    }, 120);
   }
 }
