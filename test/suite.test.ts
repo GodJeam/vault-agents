@@ -23,6 +23,7 @@ import { redact } from "../src/core/redact";
 import { pruneHistoryMap } from "../src/core/history";
 import { neutralizeRemoteMarkdown } from "../src/features/chat/sanitize";
 import {
+  BINARY_MISS_CACHE_TTL_MS,
   MAX_STREAM_LINE_BYTES,
   buildAnydocArgs,
   chooseAttachmentMode,
@@ -44,6 +45,11 @@ import { PiRunner } from "../src/providers/pi/runner";
 import { formatToolAction, serializeStepDetails } from "../src/features/chat/stepWidget";
 import { formatQuestionAnswers } from "../src/features/chat/questionCard";
 import { AssistantBubble } from "../src/features/chat/messageBubble";
+import {
+  fetchDisplayedSessions,
+  invalidateSessionListCache,
+} from "../src/features/chat/sessionControls";
+import type VaultAgentsPlugin from "../src/main";
 import {
   AGENT_ICON_IDS,
   AGENT_ICON_SVGS,
@@ -2279,6 +2285,248 @@ test("OpencodeRunner uses /api/model fast-path with variants, deduplicates in-fl
   assert.equal(migrated.settings.modelCache?.antigravity?.entries.length, 1);
   assert.deepEqual(migrated.settings.modelCache?.antigravity?.entries[0].efforts, ["low", "high"]);
   assert.equal(migrated.settings.modelCache?.broken, undefined);
+});
+
+test("AssistantBubble throttles streaming renders and skips redundant finalize re-renders", () => {
+  type MockEl = {
+    textContent: string;
+    classes: Set<string>;
+    children: MockEl[];
+    createDiv: (opts?: { cls?: string; text?: string }) => MockEl;
+    createSpan: (opts?: { cls?: string; text?: string }) => MockEl;
+    createEl: (_tag: string, opts?: { cls?: string; text?: string }) => MockEl;
+    addClass: (c: string) => void;
+    removeClass: (c: string) => void;
+    toggleClass: (c: string, on: boolean) => void;
+    setText: (s: string) => void;
+    setAttribute: () => void;
+    addEventListener: () => void;
+    querySelector: () => null;
+    empty: () => void;
+  };
+  const makeEl = (text = ""): MockEl => ({
+    textContent: text,
+    classes: new Set(),
+    children: [],
+    createDiv(opts) {
+      const c = makeEl(opts?.text ?? "");
+      this.children.push(c);
+      return c;
+    },
+    createSpan(opts) {
+      const c = makeEl(opts?.text ?? "");
+      this.children.push(c);
+      return c;
+    },
+    createEl(_tag, opts) {
+      const c = makeEl(opts?.text ?? "");
+      this.children.push(c);
+      return c;
+    },
+    addClass(c) { this.classes.add(c); },
+    removeClass(c) { this.classes.delete(c); },
+    toggleClass(c, on) { if (on) this.classes.add(c); else this.classes.delete(c); },
+    setText(s) { this.textContent = s; },
+    setAttribute() {},
+    addEventListener() {},
+    querySelector() { return null; },
+    empty() { this.children = []; this.textContent = ""; },
+  });
+
+  let scheduledTimeouts = 0;
+  let lastCallback: (() => void) | null = null;
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    setTimeout: (fn: () => void) => {
+      scheduledTimeouts++;
+      lastCallback = fn;
+      return scheduledTimeouts;
+    },
+    setInterval: () => 0,
+  };
+
+  try {
+    const parent = new Component() as Component & {
+      _children: Set<Component & { _loaded: boolean }>;
+    };
+    parent.load();
+    const mockApp = { workspace: { getActiveFile: () => null } } as unknown as App;
+    const bubble = new AssistantBubble(
+      makeEl() as unknown as HTMLElement,
+      mockApp,
+      parent,
+      "Agent",
+      (s) => s,
+      false,
+      () => {},
+      () => {},
+      () => ""
+    );
+
+    // Burst of streaming chunks should schedule only a single throttled render timer
+    bubble.setText("Hel");
+    bubble.setText("Hello");
+    bubble.setText("Hello world");
+    assert.equal(scheduledTimeouts, 1, "trailing throttle should schedule once per window");
+
+    // Fire the scheduled render
+    assert.ok(lastCallback);
+    (lastCallback as () => void)();
+    assert.equal(parent._children.size, 1);
+    const renderedChild = [...parent._children][0];
+
+    // Identical text and finalize() must skip redundant Markdown re-renders
+    bubble.setText("Hello world");
+    assert.equal(scheduledTimeouts, 1, "identical text should not reschedule render");
+    bubble.finalize();
+    assert.equal(parent._children.size, 1);
+    assert.equal(
+      [...parent._children][0],
+      renderedChild,
+      "finalize() should not re-render unchanged content"
+    );
+
+    bubble.dispose();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+});
+
+test("BaseCliRunner caches negative binary lookups with TTL and sessionControls caches per-provider sessions", async () => {
+  // 1. Negative binary lookup cache
+  const missingBin = "vault-agents-nonexistent-binary-xyz-99999";
+  const host = createMockHost({
+    engines: {
+      ...DEFAULT_SETTINGS.engines,
+      hermes: { ...DEFAULT_SETTINGS.engines.hermes, binary: missingBin },
+    },
+  });
+  const runner = new HermesRunner(host) as unknown as {
+    resolvedBinaries: Map<string, string | null>;
+    resolvedBinaryFailedAt: Map<string, number>;
+    resolveBinaryPath: (bin: string) => string;
+    isAvailable: () => boolean;
+    invalidateBinaryCache: () => void;
+  };
+
+  assert.equal(runner.isAvailable(), false);
+  assert.equal(runner.resolvedBinaries.get(missingBin), null);
+  const firstFailedAt = runner.resolvedBinaryFailedAt.get(missingBin);
+  assert.equal(typeof firstFailedAt, "number");
+
+  // Second lookup within TTL hits cache without changing timestamp
+  assert.equal(runner.resolveBinaryPath(missingBin), missingBin);
+  assert.equal(runner.resolvedBinaryFailedAt.get(missingBin), firstFailedAt);
+
+  // Expired miss entry re-checks and updates timestamp
+  runner.resolvedBinaryFailedAt.set(
+    missingBin,
+    Date.now() - BINARY_MISS_CACHE_TTL_MS - 1000
+  );
+  assert.equal(runner.resolveBinaryPath(missingBin), missingBin);
+  assert.ok((runner.resolvedBinaryFailedAt.get(missingBin) ?? 0) >= (firstFailedAt ?? 0));
+
+  // invalidateBinaryCache clears both positive and negative caches
+  runner.invalidateBinaryCache();
+  assert.equal(runner.resolvedBinaries.size, 0);
+  assert.equal(runner.resolvedBinaryFailedAt.size, 0);
+
+  // 2. Per-provider session list cache, in-flight dedup, and unavailable provider skip
+  let agyCalls = 0;
+  let ocCalls = 0;
+  let piCalls = 0;
+  let agyTitle = "Initial AGY";
+
+  const mockHistories: Record<string, Array<{ role: string; text: string; timestamp?: number }>> = {
+    "pi-local-1": [
+      { role: "user", text: "Saved local Pi prompt", timestamp: 2000 },
+    ],
+  };
+
+  const mockPlugin = {
+    settings: {
+      pinned: [] as string[],
+      sessionTitles: {} as Record<string, string>,
+      sessionEngines: { "pi-local-1": "pi" } as Record<string, string>,
+    },
+    histories: mockHistories,
+    getHistory(id: string) {
+      return mockHistories[id] ?? [];
+    },
+    registry: {
+      getAll() {
+        return [
+          {
+            id: "antigravity",
+            isAvailable: () => true,
+            async listSessions() {
+              agyCalls++;
+              await new Promise((r) => setTimeout(r, 15));
+              return [{ id: "agy-1", title: agyTitle, updated: 3000, engine: "antigravity" }];
+            },
+          },
+          {
+            id: "opencode",
+            isAvailable: () => true,
+            async listSessions() {
+              ocCalls++;
+              return [{ id: "oc-1", title: "OC Session", updated: 2500, engine: "opencode" }];
+            },
+          },
+          {
+            id: "pi",
+            isAvailable: () => false,
+            async listSessions() {
+              piCalls++;
+              return [];
+            },
+          },
+        ];
+      },
+    },
+  } as unknown as VaultAgentsPlugin;
+
+  // Concurrent calls deduplicate in-flight queries and skip unavailable providers
+  const [first, concurrent] = await Promise.all([
+    fetchDisplayedSessions(mockPlugin, "", "antigravity"),
+    fetchDisplayedSessions(mockPlugin, "", "antigravity"),
+  ]);
+  assert.equal(agyCalls, 1, "concurrent calls should share in-flight antigravity query");
+  assert.equal(ocCalls, 1);
+  assert.equal(piCalls, 0, "unavailable provider should not spawn listSessions()");
+  assert.deepEqual(
+    first.map((s) => s.id),
+    ["agy-1", "oc-1", "pi-local-1"],
+    "local Obsidian history for unavailable providers must still appear"
+  );
+  assert.equal(concurrent.length, 3);
+
+  // Subsequent call within TTL reuses cache while applying live title/pin overrides
+  mockPlugin.settings.sessionTitles = { "oc-1": "Renamed Locally" };
+  mockPlugin.settings.pinned = ["oc-1"];
+  const cached = await fetchDisplayedSessions(mockPlugin, "", "antigravity");
+  assert.equal(agyCalls, 1);
+  assert.equal(ocCalls, 1);
+  assert.equal(cached[0].id, "oc-1");
+  assert.equal(cached[0].title, "Renamed Locally");
+
+  // Invalidating a single provider refreshes only that provider
+  agyTitle = "Updated AGY";
+  invalidateSessionListCache(mockPlugin, "antigravity");
+  const partialRefresh = await fetchDisplayedSessions(mockPlugin, "", "antigravity");
+  assert.equal(agyCalls, 2);
+  assert.equal(ocCalls, 1, "unrelated provider should remain cached");
+  assert.equal(partialRefresh.find((s) => s.id === "agy-1")?.title, "Updated AGY");
+
+  // force: true refreshes all available providers
+  await fetchDisplayedSessions(mockPlugin, "", "antigravity", { force: true });
+  assert.equal(agyCalls, 3);
+  assert.equal(ocCalls, 2);
+  assert.equal(piCalls, 0);
 });
 
 
