@@ -46,6 +46,7 @@ import { AttachmentManager } from "./attachmentManager";
 import {
   buildLocalContinuationPrompt,
   fetchDisplayedSessions,
+  invalidateSessionListCache,
 } from "./sessionControls";
 
 export const CHAT_VIEW_TYPE = "opencode-chat-view";
@@ -437,6 +438,7 @@ export class ChatView extends ItemView {
           console.debug("[vault-agents] remote renameSession failed:", redact(e));
         }
         await this.plugin.saveSettings(false);
+        invalidateSessionListCache(this.plugin, this.sessionEngine());
         void this.populateSessionSelect();
         new Notice(this.plugin.t("Session renamed."));
       })();
@@ -486,6 +488,7 @@ export class ChatView extends ItemView {
             this.plugin.settings.sessionId = "";
           }
           await this.plugin.saveSettings(false);
+          invalidateSessionListCache(this.plugin, runner.id);
           await this.populateSessionSelect();
           this.loadHistoryForSession(this.viewSession);
           new Notice(this.plugin.t("Session deleted."));
@@ -594,7 +597,7 @@ export class ChatView extends ItemView {
     this.doRun(prompt, [...fileAttachments]);
   }
 
-  private async populateSessionSelect(): Promise<void> {
+  private async populateSessionSelect(force = false): Promise<void> {
     if (!this.sessionSelect || this.closed) return;
     const seq = ++this.populateSeq;
     let displayed: Awaited<ReturnType<typeof fetchDisplayedSessions>> = [];
@@ -602,7 +605,8 @@ export class ChatView extends ItemView {
       displayed = await fetchDisplayedSessions(
         this.plugin,
         this.viewSession,
-        this.sessionEngine()
+        this.sessionEngine(),
+        { force }
       );
     } catch {
       // Keep only "New session"
@@ -1409,6 +1413,7 @@ export class ChatView extends ItemView {
             }
             this.plugin.settings.sessionEngines[id] = runner.id;
             void this.plugin.saveSettings(false);
+            invalidateSessionListCache(this.plugin, runner.id);
             void this.populateSessionSelect();
           }
           if (this.pendingUser) {
@@ -1540,6 +1545,7 @@ export class ChatView extends ItemView {
           const wasStoppedByUser = this.stoppedByUser;
           this.stoppedByUser = false;
           this.pendingUser = null;
+          invalidateSessionListCache(this.plugin, runner.id);
           void this.populateSessionSelect();
 
           const queued = this.pendingQueuedAnswer;
@@ -1687,12 +1693,14 @@ export class ChatView extends ItemView {
             "created, resend the message."
         )
       );
+      const missingEngine = this.sessionEngine();
       if (this.viewSession && this.plugin.settings.sessionEngines) {
         delete this.plugin.settings.sessionEngines[this.viewSession];
       }
       this.viewSession = "";
       this.plugin.settings.sessionId = "";
       void this.plugin.saveSettings(false);
+      invalidateSessionListCache(this.plugin, missingEngine);
       void this.populateSessionSelect();
       return;
     }

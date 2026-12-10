@@ -1,14 +1,134 @@
 import type VaultAgentsPlugin from "../../main";
 import type { SessionInfo } from "../../core/types";
 
+export const SESSION_CACHE_TTL_MS = 15_000;
+
+interface CachedProviderSessions {
+  sessions: SessionInfo[];
+  fetchedAt: number;
+}
+
+let sessionCacheByPlugin = new WeakMap<
+  object,
+  Map<string, CachedProviderSessions>
+>();
+let inflightByPlugin = new WeakMap<
+  object,
+  Map<string, Promise<SessionInfo[]>>
+>();
+
+function getPluginSessionCache(
+  plugin: object
+): Map<string, CachedProviderSessions> {
+  let map = sessionCacheByPlugin.get(plugin);
+  if (!map) {
+    map = new Map();
+    sessionCacheByPlugin.set(plugin, map);
+  }
+  return map;
+}
+
+function getPluginInflight(
+  plugin: object
+): Map<string, Promise<SessionInfo[]>> {
+  let map = inflightByPlugin.get(plugin);
+  if (!map) {
+    map = new Map();
+    inflightByPlugin.set(plugin, map);
+  }
+  return map;
+}
+
+/**
+ * Clear cached session lists (per engine or globally) after local mutations.
+ */
+export function invalidateSessionListCache(
+  plugin?: object,
+  engineId?: string
+): void {
+  if (!plugin) {
+    sessionCacheByPlugin = new WeakMap();
+    inflightByPlugin = new WeakMap();
+    return;
+  }
+  const cache = sessionCacheByPlugin.get(plugin);
+  const inflight = inflightByPlugin.get(plugin);
+  if (engineId) {
+    cache?.delete(engineId);
+    inflight?.delete(engineId);
+  } else {
+    cache?.clear();
+    inflight?.clear();
+  }
+}
+
+function listLocalHistorySessions(
+  plugin: VaultAgentsPlugin,
+  engineId: string
+): SessionInfo[] {
+  const sessions: SessionInfo[] = [];
+  const histories = plugin.histories ?? {};
+  const sessionEngines = plugin.settings.sessionEngines ?? {};
+  for (const [id, msgs] of Object.entries(histories)) {
+    if (sessionEngines[id] !== engineId) continue;
+    const firstUser = msgs.find((m) => m.role === "user" && m.text.trim());
+    const rawTitle = firstUser?.text
+      ? firstUser.text.trim().replace(/\s+/g, " ")
+      : id;
+    const title =
+      rawTitle.length > 44 ? rawTitle.slice(0, 41) + "…" : rawTitle;
+    const lastTs = msgs[msgs.length - 1]?.timestamp ?? Date.now();
+    sessions.push({
+      id,
+      title,
+      updated: lastTs,
+      engine: engineId,
+    });
+  }
+  return sessions;
+}
+
 export async function fetchDisplayedSessions(
   plugin: VaultAgentsPlugin,
   viewSession: string,
-  fallbackEngine: string
+  fallbackEngine: string,
+  options?: { force?: boolean }
 ): Promise<SessionInfo[]> {
+  const force = options?.force ?? false;
   const providers = plugin.registry.getAll();
+  const pluginCache = getPluginSessionCache(plugin);
+  const pluginInflight = getPluginInflight(plugin);
+  const now = Date.now();
+
   const results = await Promise.allSettled(
-    providers.map((p) => p.listSessions())
+    providers.map((p) => {
+      // Skip spawning sqlite3/CLI for engines that are not installed locally,
+      // while still surfacing any Obsidian-saved chat history for that engine.
+      if (p.isAvailable && !p.isAvailable()) {
+        return Promise.resolve(listLocalHistorySessions(plugin, p.id));
+      }
+      if (!force) {
+        const cached = pluginCache.get(p.id);
+        if (cached && now - cached.fetchedAt < SESSION_CACHE_TTL_MS) {
+          return Promise.resolve(cached.sessions);
+        }
+        const pending = pluginInflight.get(p.id);
+        if (pending) return pending;
+      }
+      const req = p
+        .listSessions()
+        .then((sessions) => {
+          pluginCache.set(p.id, { sessions, fetchedAt: Date.now() });
+          return sessions;
+        })
+        .finally(() => {
+          if (pluginInflight.get(p.id) === req) {
+            pluginInflight.delete(p.id);
+          }
+        });
+      pluginInflight.set(p.id, req);
+      return req;
+    })
   );
   const all: SessionInfo[] = [];
   const seen = new Set<string>();

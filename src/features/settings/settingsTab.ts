@@ -20,6 +20,7 @@ import { substitute, type Language } from "../../i18n";
 import { SETTING_BOUNDS, clampInt, type EngineType } from "../../core/types";
 import type { AgentProvider } from "../../core/provider";
 import { redact } from "../../core/redact";
+import { invalidateSessionListCache } from "../chat/sessionControls";
 
 export class VaultAgentsSettingTab extends PluginSettingTab {
   plugin: VaultAgentsPlugin;
@@ -106,6 +107,7 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
           .onChange((value) => {
             activeCfg.binary = value.trim() || activeDesc.defaultBinary;
             activeProvider.invalidateBinaryCache?.();
+            invalidateSessionListCache(this.plugin, activeProvider.id);
             this.plugin.scheduleSaveSettings();
           })
       );
@@ -118,6 +120,7 @@ export class VaultAgentsSettingTab extends PluginSettingTab {
           .onClick(async () => {
             activeCfg.binary = activeDesc.defaultBinary;
             activeProvider.invalidateBinaryCache?.();
+            invalidateSessionListCache(this.plugin, activeProvider.id);
             await this.plugin.saveSettings();
             this.display();
           })

@@ -36,6 +36,7 @@ import type {
 export const MAX_STREAM_LINE_BYTES = 20_000_000;
 export const MAX_EXEC_OUTPUT_BYTES = 20_000_000;
 export const MAX_EXEC_STDERR_BYTES = 256 * 1024;
+export const BINARY_MISS_CACHE_TTL_MS = 30_000;
 
 /**
  * Maximum size (in bytes) of a text attachment to inline directly into CLI args
@@ -195,6 +196,7 @@ export abstract class BaseCliRunner {
   abstract readonly descriptor: ProviderDescriptor;
   protected plugin: RunnerHost;
   protected resolvedBinaries = new Map<string, string | null>();
+  protected resolvedBinaryFailedAt = new Map<string, number>();
   protected activeProcs = new Set<ChildProcess>();
 
   constructor(plugin: RunnerHost) {
@@ -582,6 +584,7 @@ export abstract class BaseCliRunner {
    */
   public invalidateBinaryCache(): void {
     this.resolvedBinaries.clear();
+    this.resolvedBinaryFailedAt.clear();
   }
 
   /**
@@ -601,6 +604,7 @@ export abstract class BaseCliRunner {
     const cfg = this.plugin.getEngineConfig(this.descriptor.id);
     const binName = cfg.binary || this.descriptor.defaultBinary;
     const bin = this.resolveBinaryPath(binName);
+    if (this.resolvedBinaries.get(binName) === null) return false;
     const hasPath = bin.includes("/") || bin.includes("\\");
     if (!hasPath) return false;
     return isExecutableFile(bin);
@@ -614,15 +618,28 @@ export abstract class BaseCliRunner {
     candidatePaths: string[] = []
   ): string {
     const cached = this.resolvedBinaries.get(bin);
-    if (cached !== undefined && cached !== null) {
-      if (isExecutableFile(cached)) return cached;
-      this.resolvedBinaries.delete(bin);
+    if (cached !== undefined) {
+      if (cached !== null) {
+        if (isExecutableFile(cached)) return cached;
+        this.resolvedBinaries.delete(bin);
+      } else if (candidatePaths.length === 0) {
+        const failedAt = this.resolvedBinaryFailedAt.get(bin);
+        if (
+          failedAt !== undefined &&
+          Date.now() - failedAt < BINARY_MISS_CACHE_TTL_MS
+        ) {
+          return bin;
+        }
+        this.resolvedBinaries.delete(bin);
+        this.resolvedBinaryFailedAt.delete(bin);
+      }
     }
 
     if (process.platform === "win32") {
       const winResolved = this.findWindowsBinary(bin);
       if (winResolved) {
         this.resolvedBinaries.set(bin, winResolved);
+        this.resolvedBinaryFailedAt.delete(bin);
         return winResolved;
       }
     }
@@ -630,6 +647,7 @@ export abstract class BaseCliRunner {
     const hasSeparator = bin.includes("/") || bin.includes("\\");
     if (hasSeparator && isExecutableFile(bin)) {
       this.resolvedBinaries.set(bin, bin);
+      this.resolvedBinaryFailedAt.delete(bin);
       return bin;
     }
 
@@ -653,10 +671,15 @@ export abstract class BaseCliRunner {
     for (const p of allCandidates) {
       if (isExecutableFile(p)) {
         this.resolvedBinaries.set(bin, p);
+        this.resolvedBinaryFailedAt.delete(bin);
         return p;
       }
     }
 
+    if (candidatePaths.length === 0) {
+      this.resolvedBinaries.set(bin, null);
+      this.resolvedBinaryFailedAt.set(bin, Date.now());
+    }
     return bin;
   }
 
