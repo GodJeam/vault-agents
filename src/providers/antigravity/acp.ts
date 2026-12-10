@@ -159,10 +159,6 @@ export function runAntigravityAcpTurn(
   const finishOnce = (code: number) => {
     if (doneCalled) return;
     doneCalled = true;
-    if (shutdownTimer !== null) {
-      clearTimeout(shutdownTimer);
-      shutdownTimer = null;
-    }
     cb.onDone(code);
   };
 
@@ -630,6 +626,10 @@ export function runAntigravityAcpTurn(
   });
 
   child.on("close", (code) => {
+    if (shutdownTimer !== null) {
+      clearTimeout(shutdownTimer);
+      shutdownTimer = null;
+    }
     if (doneCalled) return;
     if (
       !initialized &&
@@ -656,6 +656,10 @@ export function runAntigravityAcpTurn(
         return;
       }
       aborted = true;
+      if (shutdownTimer !== null) {
+        clearTimeout(shutdownTimer);
+        shutdownTimer = null;
+      }
       for (const respond of [...pendingPermissions.values()]) {
         respond(null);
       }

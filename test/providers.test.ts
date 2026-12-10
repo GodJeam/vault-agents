@@ -961,6 +961,7 @@ test("AntigravityRunner ACP client handles interactive permissions, orchestrator
         "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', name: 'run_command', status: chosen === 'allow' ? 'completed' : 'failed', rawOutput: 'decision=' + chosen } } });",
         "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'MODEL=' + selectedModel + ' DECISION=' + chosen } } } });",
         "      send({ jsonrpc: '2.0', id: promptReqId, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 25, thoughtTokens: 15, totalTokens: 140 } } });",
+        "      setTimeout(() => process.exit(0), 20);",
         "    }",
         "  }",
         "});",
@@ -981,13 +982,15 @@ test("AntigravityRunner ACP client handles interactive permissions, orchestrator
       },
     });
     const agyInteractive = new AntigravityRunner(hostInteractive);
+    let agyAuto: AntigravityRunner | null = null;
+    try {
     const col1 = createCollector();
     const permReqs: Array<{ command?: string; optionIds: string[] }> = [];
     const ctxUpdates: Array<{ used: number; limit: number }> = [];
 
     await new Promise<void>((resolve) => {
       agyInteractive.runStream(
-        { prompt: "test perm", fileAttachments: [], cwd: root },
+        { prompt: "test perm", fileAttachments: [], cwd: process.cwd() },
         {
           ...col1.cb,
           onPermissionRequest: (req) => {
@@ -1029,17 +1032,17 @@ test("AntigravityRunner ACP client handles interactive permissions, orchestrator
         },
       },
     });
-    const agyAuto = new AntigravityRunner(hostAuto);
+    agyAuto = new AntigravityRunner(hostAuto);
     const col2 = createCollector();
     let uiPrompted = false;
 
     await new Promise<void>((resolve) => {
-      agyAuto.runStream(
+      agyAuto!.runStream(
         {
           prompt: "test auto",
           fileAttachments: [],
           sessionId: "existing-uuid-999",
-          cwd: root,
+          cwd: process.cwd(),
         },
         {
           ...col2.cb,
@@ -1061,7 +1064,11 @@ test("AntigravityRunner ACP client handles interactive permissions, orchestrator
       col2.texts.at(-1)?.text,
       "MODEL=gemini-pro-orchestrator-neon DECISION=allow"
     );
+    } finally {
+      agyInteractive.killAll();
+      agyAuto?.killAll();
+    }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

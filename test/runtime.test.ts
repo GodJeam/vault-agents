@@ -335,7 +335,7 @@ test("execCli enforces maxOutputBytes and convertDocument enforces timeout and U
     for (const p of new Set(createdOutputs)) {
       await rm(p, { force: true }).catch(() => {});
     }
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
