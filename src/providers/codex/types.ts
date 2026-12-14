@@ -44,10 +44,8 @@ export interface CodexExecEvent {
 }
 
 export interface CodexStreamState {
-  accumulatedText: string;
-  accumulatedReasoning: string;
-  hadToolSinceText: boolean;
-  seenItemTexts: Set<string>;
+  textParts: Map<string, string>;
+  reasoningParts: Map<string, string>;
 }
 
 export interface CodexModelsCacheEntry {
