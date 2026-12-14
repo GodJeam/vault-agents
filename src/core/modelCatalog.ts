@@ -27,6 +27,11 @@ const BUILTIN_EFFORT_CONFIGS: Record<string, ProviderEffortConfig> = {
     defaultEfforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
     respectEmptyCatalogEfforts: true,
   },
+  codex: {
+    mode: "option",
+    optionKey: "reasoningEffort",
+    defaultEfforts: ["low", "medium", "high", "xhigh", "max"],
+  },
 };
 
 export function resolveEffortConfig(
@@ -54,6 +59,8 @@ const EFFORT_RANK: Record<string, number> = {
   high: 4,
   xhigh: 5,
   max: 6,
+  ultra: 7,
+  persistent: 8,
 };
 
 const EFFORT_LABEL_KEYS: Record<string, string> = {
@@ -65,6 +72,8 @@ const EFFORT_LABEL_KEYS: Record<string, string> = {
   high: "High",
   xhigh: "Extra high",
   max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 const EFFORT_SUFFIX_RE = /^(.*)-(low|medium|high|xhigh|max)$/i;

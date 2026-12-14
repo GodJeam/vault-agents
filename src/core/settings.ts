@@ -39,6 +39,15 @@ export const DEFAULT_ENGINE_CONFIGS: Record<string, EngineConfig> = {
       thinking: "",
     },
   },
+  codex: {
+    binary: "codex",
+    model: "",
+    options: {
+      reasoningEffort: "",
+      sandbox: "",
+      profile: "",
+    },
+  },
 };
 
 export function createDefaultEnginesMap(): Record<string, EngineConfig> {
