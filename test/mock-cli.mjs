@@ -23,13 +23,14 @@ function detectEngine() {
   if (process.env.MOCK_ENGINE) {
     return process.env.MOCK_ENGINE.toLowerCase();
   }
-  const known = ["antigravity", "agy", "opencode", "hermes", "pi"];
+  const known = ["antigravity", "agy", "opencode", "codex", "hermes", "pi"];
   for (const k of known) {
     if (invokedName.toLowerCase().includes(k)) {
       return k === "agy" ? "antigravity" : k;
     }
   }
   // Heuristics based on CLI flags passed by each runner:
+  if (args[0] === "exec" && args.includes("--json")) return "codex";
   if (args[0] === "chat" && args.includes("-q")) return "hermes";
   if (args.includes("--mode") && args.includes("json")) return "pi";
   if (args[0] === "run" && args.includes("--format")) return "opencode";
@@ -39,9 +40,9 @@ function detectEngine() {
 
 const engine = detectEngine();
 
-// Mock CLI simulator only implements print-mode JSONL replay (not ACP stdio)
-if (args[0] === "acp") {
-  process.stderr.write("unknown command \"acp\"\n");
+// Mock CLI simulator only implements print-mode JSONL replay (not ACP or app-server stdio)
+if (args[0] === "acp" || args[0] === "app-server") {
+  process.stderr.write(`unknown command "${args[0]}"\n`);
   process.exit(2);
 }
 
@@ -58,6 +59,7 @@ if (args[0] === "models" || args.includes("--list-models")) {
     opencode: ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-sonnet-4"],
     hermes: ["nous/hermes-4-405b", "anthropic/claude-sonnet-4"],
     pi: ["claude-sonnet-4-5", "gpt-5"],
+    codex: ["gpt-6.3-astra", "gpt-6.2-sol"],
   };
   for (const m of modelsByEngine[engine] || modelsByEngine.hermes) {
     console.log(m);

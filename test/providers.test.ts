@@ -14,6 +14,11 @@ import {
 import { OpencodeRunner } from "../src/providers/opencode/runner";
 import { HermesRunner } from "../src/providers/hermes/runner";
 import { PiRunner } from "../src/providers/pi/runner";
+import {
+  CodexRunner,
+  parseCodexAppServerModels,
+  parseCodexModelsCache,
+} from "../src/providers/codex/runner";
 import { createCollector, createMockHost } from "./helpers";
 
 test("Runners only pass auto-approve flags when explicitly enabled", () => {
@@ -37,6 +42,14 @@ test("Runners only pass auto-approve flags when explicitly enabled", () => {
   });
   assert.equal(safeHermes.includes("--yolo"), false);
 
+  const safeCodex = new CodexRunner(safeHost).buildArgs({
+    prompt: "Hello",
+    fileAttachments: [],
+    sessionId: "",
+  });
+  assert.equal(safeCodex.includes("--dangerously-bypass-approvals-and-sandbox"), false);
+  assert.equal(safeCodex.includes("-s"), true);
+
   const autoHost = createMockHost({ autoApprove: true });
   assert.equal(
     new OpencodeRunner(autoHost)
@@ -54,6 +67,12 @@ test("Runners only pass auto-approve flags when explicitly enabled", () => {
     new HermesRunner(autoHost)
       .buildArgs({ prompt: "Hello", fileAttachments: [], sessionId: "" })
       .includes("--yolo"),
+    true
+  );
+  assert.equal(
+    new CodexRunner(autoHost)
+      .buildArgs({ prompt: "Hello", fileAttachments: [], sessionId: "" })
+      .includes("--dangerously-bypass-approvals-and-sandbox"),
     true
   );
 });
@@ -1067,6 +1086,319 @@ test("AntigravityRunner ACP client handles interactive permissions, orchestrator
     } finally {
       agyInteractive.killAll();
       agyAuto?.killAll();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("CodexRunner parses sample-stream.ndjson, builds safe exec/resume args, and parses models cache", () => {
+  const host = createMockHost({
+    autoApprove: false,
+    engines: {
+      codex: {
+        binary: "codex",
+        model: "gpt-6.3-astra",
+        options: { reasoningEffort: "ultra", sandbox: "read-only", profile: "work" },
+      },
+    },
+  });
+  const codex = new CodexRunner(host);
+
+  // 1. New session args
+  const newArgs = codex.buildArgs(
+    { prompt: "-leading-dash prompt", fileAttachments: ["pic.png"], sessionId: "" },
+    "/mock/vault"
+  );
+  assert.equal(newArgs[0], "exec");
+  assert.equal(newArgs.includes("--json"), true);
+  assert.equal(newArgs.includes("--skip-git-repo-check"), true);
+  assert.equal(newArgs[newArgs.indexOf("--model") + 1], "gpt-6.3-astra");
+  assert.equal(newArgs[newArgs.indexOf("-c") + 1], "model_reasoning_effort=ultra");
+  assert.equal(newArgs[newArgs.indexOf("-s") + 1], "read-only");
+  assert.equal(newArgs[newArgs.indexOf("--profile") + 1], "work");
+  assert.equal(newArgs.includes("-i"), true);
+  assert.equal(newArgs.includes("--dangerously-bypass-approvals-and-sandbox"), false);
+  const sepIdx = newArgs.indexOf("--");
+  assert.ok(sepIdx > 0);
+  assert.equal(newArgs[sepIdx + 1], "-leading-dash prompt");
+
+  // 2. Resume args omit -s and --profile (unsupported by `codex exec resume`)
+  const resumeArgs = codex.buildArgs({
+    prompt: "Follow up",
+    fileAttachments: [],
+    sessionId: "01a27495-8407-7b90-a468-2bbfd4ea8852",
+  });
+  assert.equal(resumeArgs[0], "exec");
+  assert.equal(resumeArgs[1], "resume");
+  assert.equal(resumeArgs.includes("-s"), false);
+  assert.equal(resumeArgs.includes("--profile"), false);
+  const rSep = resumeArgs.indexOf("--");
+  assert.equal(resumeArgs[rSep + 1], "01a27495-8407-7b90-a468-2bbfd4ea8852");
+  assert.equal(resumeArgs[rSep + 2], "Follow up");
+
+  // 3. Parse NDJSON fixture
+  const fixturePath = join(process.cwd(), "test", "fixtures", "codex", "sample-stream.ndjson");
+  const lines = readFileSync(fixturePath, "utf8").split(/\r?\n/).filter(Boolean);
+  const col = createCollector();
+  const state = { textParts: new Map<string, string>(), reasoningParts: new Map<string, string>() };
+  for (const line of lines) codex.handleLine(line, col.cb, state);
+
+  assert.equal(col.sessions[0], "01a27495-8407-7b90-a468-2bbfd4ea8852");
+  assert.equal(col.reasonings.at(-1)?.text, "Checking workspace files first.");
+  assert.equal(col.steps.length, 3);
+  assert.equal(col.steps[0].tool, "run_command");
+  assert.equal(col.steps[0].state, "running");
+  assert.equal(col.steps[1].state, "completed");
+  assert.equal(col.steps[2].tool, "edit_file");
+  assert.equal(col.steps[2].title, "Notes.md");
+  assert.equal(col.texts.at(-1)?.text, "All set, updated Notes.md.");
+  assert.equal(col.finishes[0]?.tokens?.input, 11870);
+  assert.equal(col.finishes[0]?.tokens?.output, 18);
+  assert.equal(col.finishes[0]?.tokens?.reasoning, 7);
+  assert.equal(col.finishes[0]?.tokens?.total, 11888);
+
+  // 4. Parse models_cache.json and app-server model/list
+  const parsedCache = parseCodexModelsCache(
+    JSON.stringify({
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          display_name: "GPT-6.3-Astra",
+          visibility: "list",
+          context_window: 272000,
+          supported_reasoning_levels: [
+            { effort: "persistent" },
+            { effort: "low" },
+            { effort: "ultra" },
+            { effort: "high" },
+          ],
+        },
+        {
+          slug: "gpt-reserve",
+          display_name: "GPT-Reserve",
+          visibility: "hide",
+          context_window: 272000,
+        },
+      ],
+    })
+  );
+  assert.equal(parsedCache.entries.length, 1, "hidden models must be excluded");
+  assert.equal(parsedCache.entries[0].id, "gpt-6.3-astra");
+  assert.equal(parsedCache.entries[0].contextLimit, 272000);
+  assert.deepEqual(parsedCache.entries[0].efforts, ["low", "high", "ultra", "persistent"]);
+  assert.equal(parsedCache.contextBySlug.get("gpt-reserve"), 272000);
+
+  const parsedLive = parseCodexAppServerModels(
+    [
+      {
+        model: "gpt-6.2-sol",
+        displayName: "GPT-6.2-Sol",
+        hidden: false,
+        supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "low" }],
+      },
+      { model: "hidden-one", displayName: "Hidden", hidden: true },
+    ],
+    new Map([["gpt-6.2-sol", 500000]])
+  );
+  assert.equal(parsedLive.length, 1);
+  assert.equal(parsedLive[0].contextLimit, 500000);
+  assert.deepEqual(parsedLive[0].efforts, ["low", "high"]);
+});
+
+test("CodexRunner app-server client handles streaming deltas, interactive approvals, resume, and exec fallback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vault-agents-codex-"));
+  try {
+    const mockCodex = join(root, "mock-codex.mjs");
+    await writeFile(
+      mockCodex,
+      [
+        "#!/usr/bin/env node",
+        "const args = process.argv.slice(2);",
+        "if (args[0] !== 'app-server') process.exit(2);",
+        "let buf = '';",
+        "let threadId = '01a27495-0000-7000-8000-000000000001';",
+        "let lastModel = '';",
+        "let lastEffort = '';",
+        "let decisions = [];",
+        "function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }",
+        "process.stdin.setEncoding('utf8');",
+        "process.stdin.on('end', () => process.exit(0));",
+        "process.stdin.on('data', (chunk) => {",
+        "  buf += chunk;",
+        "  let nl;",
+        "  while ((nl = buf.indexOf('\\n')) >= 0) {",
+        "    const line = buf.slice(0, nl).trim();",
+        "    buf = buf.slice(nl + 1);",
+        "    if (!line) continue;",
+        "    const msg = JSON.parse(line);",
+        "    if (msg.method === 'initialize') {",
+        "      send({ id: msg.id, result: { userAgent: 'codex-mock/0.177.4' } });",
+        "    } else if (msg.method === 'thread/start' || msg.method === 'thread/resume') {",
+        "      threadId = msg.params?.threadId || threadId;",
+        "      lastModel = msg.params?.model || '';",
+        "      send({ id: msg.id, result: { thread: { id: threadId } } });",
+        "    } else if (msg.method === 'turn/start') {",
+        "      lastEffort = msg.params?.effort || '';",
+        "      send({ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } });",
+        "      send({ method: 'item/reasoning/summaryTextDelta', params: { itemId: 'r1', delta: 'Inspecting vault...' } });",
+        "      send({ method: 'item/started', params: { item: { id: 'cmd-1', type: 'commandExecution', command: 'git status', cwd: '/mock/vault', status: 'inProgress' } } });",
+        "      send({ id: 'apr-cmd', method: 'item/commandExecution/requestApproval', params: { threadId, turnId: 'turn-1', itemId: 'cmd-1', command: 'git status', cwd: '/mock/vault', reason: 'Inspect git state' } });",
+        "    } else if (msg.id === 'apr-cmd' && msg.result) {",
+        "      decisions.push(msg.result.decision);",
+        "      send({ method: 'item/completed', params: { item: { id: 'cmd-1', type: 'commandExecution', command: 'git status', status: 'completed', aggregatedOutput: 'clean' } } });",
+        "      send({ id: 'apr-file', method: 'item/fileChange/requestApproval', params: { threadId, turnId: 'turn-1', itemId: 'fc-1', grantRoot: '/mock/vault', reason: 'Edit Notes.md' } });",
+        "    } else if (msg.id === 'apr-file' && msg.result) {",
+        "      decisions.push(msg.result.decision);",
+        "      send({ method: 'item/completed', params: { item: { id: 'fc-1', type: 'fileChange', changes: [{ path: '/mock/vault/Notes.md', kind: 'update' }], status: 'completed' } } });",
+        "      send({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'MODEL=' + lastModel } });",
+        "      send({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: ' EFFORT=' + lastEffort + ' DEC=' + decisions.join(',') } });",
+        "      send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId: 'turn-1', tokenUsage: { modelContextWindow: 272000, last: { totalTokens: 5050, inputTokens: 5000, cachedInputTokens: 3000, cacheWriteInputTokens: 0, outputTokens: 50, reasoningOutputTokens: 12 } } } });",
+        "      send({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-1', status: 'completed', items: [] } } });",
+        "      setTimeout(() => process.exit(0), 20);",
+        "    }",
+        "  }",
+        "});",
+      ].join("\n"),
+      "utf8"
+    );
+    await chmod(mockCodex, 0o755);
+
+    const hostInteractive = createMockHost({
+      autoApprove: false,
+      engines: {
+        codex: {
+          binary: mockCodex,
+          model: "gpt-6.3-astra",
+          options: { reasoningEffort: "high", sandbox: "workspace-write", profile: "" },
+        },
+      },
+    });
+    const codexInteractive = new CodexRunner(hostInteractive);
+    let codexAuto: CodexRunner | null = null;
+    let codexFallback: CodexRunner | null = null;
+
+    try {
+      // 1. Interactive command + fileChange approval cards
+      const col1 = createCollector();
+      const permReqs: Array<{ toolName: string; command?: string; filePath?: string }> = [];
+      const ctxUpdates: Array<{ used: number; limit: number }> = [];
+
+      await new Promise<void>((resolve) => {
+        codexInteractive.runStream(
+          { prompt: "update notes", fileAttachments: [], cwd: process.cwd() },
+          {
+            ...col1.cb,
+            onPermissionRequest: (req) => {
+              permReqs.push({
+                toolName: req.toolName,
+                command: req.command,
+                filePath: req.filePath,
+              });
+              req.respond(req.toolName === "edit_file" ? "acceptForSession" : "accept");
+            },
+            onContextUsage: (used, limit) => ctxUpdates.push({ used, limit }),
+            onDone: (code) => {
+              col1.dones.push(code);
+              resolve();
+            },
+          }
+        );
+      });
+
+      assert.equal(col1.dones[0], 0);
+      assert.equal(col1.sessions[0], "01a27495-0000-7000-8000-000000000001");
+      assert.equal(permReqs.length, 2);
+      assert.equal(permReqs[0].command, "git status");
+      assert.equal(permReqs[1].toolName, "edit_file");
+      assert.equal(permReqs[1].filePath, "/mock/vault");
+      assert.deepEqual(ctxUpdates, [{ used: 5000, limit: 272000 }]);
+      assert.equal(col1.reasonings.at(-1)?.text, "Inspecting vault...");
+      assert.equal(
+        col1.texts.at(-1)?.text,
+        "MODEL=gpt-6.3-astra EFFORT=high DEC=accept,acceptForSession"
+      );
+      assert.equal(col1.finishes.at(-1)?.tokens?.input, 5000);
+      assert.equal(col1.finishes.at(-1)?.tokens?.total, 5050);
+
+      // 2. autoApprove = true skips UI permission cards and resumes thread
+      const hostAuto = createMockHost({
+        autoApprove: true,
+        engines: {
+          codex: {
+            binary: mockCodex,
+            model: "gpt-6.2-sol",
+            options: { reasoningEffort: "ultra", sandbox: "", profile: "" },
+          },
+        },
+      });
+      codexAuto = new CodexRunner(hostAuto);
+      const col2 = createCollector();
+      let prompted = false;
+
+      await new Promise<void>((resolve) => {
+        codexAuto!.runStream(
+          {
+            prompt: "continue",
+            fileAttachments: [],
+            sessionId: "01a27495-9999-7000-8000-000000000002",
+            cwd: process.cwd(),
+          },
+          {
+            ...col2.cb,
+            onPermissionRequest: () => {
+              prompted = true;
+            },
+            onDone: (code) => {
+              col2.dones.push(code);
+              resolve();
+            },
+          }
+        );
+      });
+
+      assert.equal(col2.dones[0], 0);
+      assert.equal(prompted, false);
+      assert.equal(col2.sessions[0], "01a27495-9999-7000-8000-000000000002");
+      assert.equal(
+        col2.texts.at(-1)?.text,
+        "MODEL=gpt-6.2-sol EFFORT=ultra DEC=accept,accept"
+      );
+
+      // 3. Transparent fallback to `codex exec --json` via test/mock-cli.mjs
+      const mockCliPath = join(process.cwd(), "test", "mock-cli.mjs");
+      const hostFallback = createMockHost({
+        autoApprove: false,
+        engines: {
+          codex: {
+            binary: mockCliPath,
+            model: "gpt-6.3-astra",
+            options: { reasoningEffort: "low", sandbox: "", profile: "" },
+          },
+        },
+      });
+      codexFallback = new CodexRunner(hostFallback);
+      const col3 = createCollector();
+      await new Promise<void>((resolve) => {
+        codexFallback!.runStream(
+          { prompt: "hello fallback", fileAttachments: [], cwd: process.cwd() },
+          {
+            ...col3.cb,
+            onDone: (code) => {
+              col3.dones.push(code);
+              resolve();
+            },
+          }
+        );
+      });
+
+      assert.equal(col3.dones[0], 0);
+      assert.equal(col3.sessions[0], "01a27495-8407-7b90-a468-2bbfd4ea8852");
+      assert.equal(col3.texts.at(-1)?.text, "All set, updated Notes.md.");
+    } finally {
+      codexInteractive.killAll();
+      codexAuto?.killAll();
+      codexFallback?.killAll();
     }
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

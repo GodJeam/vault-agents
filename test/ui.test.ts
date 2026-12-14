@@ -6,12 +6,8 @@ import { Component, type App } from "obsidian";
 import { migrateSettings, type AgentQuestion } from "../src/core/types";
 import { redact } from "../src/core/redact";
 import { translate } from "../src/i18n";
-import {
-  AntigravityRunner,
-  HermesRunner,
-  OpencodeRunner,
-  PiRunner,
-} from "../src/providers";
+import { ProviderRegistry } from "../src/core/registry";
+import { registerBuiltinProviders } from "../src/providers";
 import { neutralizeRemoteMarkdown } from "../src/features/chat/sanitize";
 import { formatToolAction, serializeStepDetails } from "../src/features/chat/stepWidget";
 import { formatQuestionAnswers } from "../src/features/chat/questionCard";
@@ -114,12 +110,10 @@ test("neutralizeRemoteMarkdown preserves code blocks and blocks unquoted/SVG/par
 
 test("Official SVG agent icons are defined for all providers in original brand colors", () => {
   const host = createMockHost();
-  const runners = [
-    new AntigravityRunner(host),
-    new OpencodeRunner(host),
-    new HermesRunner(host),
-    new PiRunner(host),
-  ];
+  const registry = new ProviderRegistry();
+  registerBuiltinProviders(registry, host);
+  const runners = registry.getAll();
+  assert.ok(runners.length >= 5);
   for (const r of runners) {
     const iconId = r.descriptor.icon;
     assert.ok(iconId && iconId in AGENT_ICON_SVGS, `missing icon SVG for ${r.id}`);

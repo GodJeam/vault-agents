@@ -180,6 +180,7 @@ export class BinaryResolver {
       join(homedir(), ".local", "bin", bin),
       join(homedir(), ".opencode", "bin", bin),
       join(homedir(), ".gemini", "antigravity-cli", "bin", bin),
+      join(homedir(), ".codex", "bin", bin),
       join(homedir(), ".hermes", "bin", bin),
       join(homedir(), ".hermes", "hermes-agent", ".hermes", "bin", bin),
       `/opt/homebrew/bin/${bin}`,

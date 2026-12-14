@@ -4,6 +4,7 @@ import { AntigravityRunner, ANTIGRAVITY_DESCRIPTOR } from "./antigravity/runner"
 import { OpencodeRunner, OPENCODE_DESCRIPTOR } from "./opencode/runner";
 import { HermesRunner, HERMES_DESCRIPTOR } from "./hermes/runner";
 import { PiRunner, PI_DESCRIPTOR } from "./pi/runner";
+import { CodexRunner, CODEX_DESCRIPTOR } from "./codex/runner";
 
 export {
   BaseCliRunner,
@@ -14,6 +15,7 @@ export { AntigravityRunner, ANTIGRAVITY_DESCRIPTOR };
 export { OpencodeRunner, OPENCODE_DESCRIPTOR };
 export { HermesRunner, HERMES_DESCRIPTOR };
 export { PiRunner, PI_DESCRIPTOR };
+export { CodexRunner, CODEX_DESCRIPTOR };
 
 export type ProviderFactory = (host: RunnerHost) => AgentProvider;
 
@@ -25,6 +27,7 @@ export type ProviderFactory = (host: RunnerHost) => AgentProvider;
 export const BUILTIN_PROVIDER_FACTORIES: readonly ProviderFactory[] = [
   (host) => new OpencodeRunner(host),
   (host) => new AntigravityRunner(host),
+  (host) => new CodexRunner(host),
   (host) => new HermesRunner(host),
   (host) => new PiRunner(host),
 ];

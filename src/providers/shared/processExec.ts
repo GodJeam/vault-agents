@@ -76,6 +76,7 @@ export function buildSpawnEnv(
       join(home, ".local", "bin"),
       join(home, ".opencode", "bin"),
       join(home, ".gemini", "antigravity-cli", "bin"),
+      join(home, ".codex", "bin"),
       join(home, ".hermes", "bin"),
       "/opt/homebrew/bin",
       "/usr/local/bin",

@@ -294,15 +294,11 @@ test("i18n dictionary maintains EN/IT parity, placeholder consistency, and proto
     assert.equal(translate("it", key), key);
   }
 
-  // All provider descriptor descriptions & option labels must have IT translations
+  // All registered provider descriptors must have IT translations
   const host = createMockHost();
-  const runners = [
-    new AntigravityRunner(host),
-    new OpencodeRunner(host),
-    new HermesRunner(host),
-    new PiRunner(host),
-  ];
-  for (const r of runners) {
+  const reg = new ProviderRegistry();
+  registerBuiltinProviders(reg, host);
+  for (const r of reg.getAll()) {
     const d = r.descriptor;
     assert.equal(hasTranslation(d.binaryDesc), true, `missing binaryDesc translation for ${r.id}`);
     assert.equal(hasTranslation(d.modelDesc), true, `missing modelDesc translation for ${r.id}`);
@@ -352,7 +348,7 @@ test("registerBuiltinProviders registers all built-in providers with valid effor
   registerBuiltinProviders(registry, host);
 
   const ids = registry.getAvailableIds().sort();
-  assert.deepEqual(ids, ["antigravity", "hermes", "opencode", "pi"]);
+  assert.deepEqual(ids, ["antigravity", "codex", "hermes", "opencode", "pi"]);
 
   for (const provider of registry.getAll()) {
     assert.ok(provider.descriptor.effortConfig, `${provider.id} must declare effortConfig`);

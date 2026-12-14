@@ -440,6 +440,27 @@ export const IT_TRANSLATIONS = {
     "Seleziona o scrivi almeno una risposta prima di inviare.",
   "Here are my answers to your questions:":
     "Ecco le mie risposte alle tue domande:",
+  "Codex CLI (OpenAI)": "Codex CLI (OpenAI)",
+  Codex: "Codex",
+  "Command or full path to the codex executable. Usually 'codex' is enough if it is on your PATH.":
+    "Comando o percorso completo dell'eseguibile codex. Di solito 'codex' è sufficiente se è nel PATH.",
+  "Leave on default to use your ~/.codex/config.toml model, or pick a model from Codex.":
+    "Lascia predefinito per usare il modello di ~/.codex/config.toml, oppure scegli un modello da Codex.",
+  "Reasoning effort level passed to Codex.":
+    "Livello di sforzo di ragionamento passato a Codex.",
+  Ultra: "Ultra",
+  Persistent: "Persistente",
+  "Sandbox policy": "Politica sandbox",
+  "Sandbox mode used by Codex when auto-approve is off.":
+    "Modalità sandbox usata da Codex quando l'auto-approvazione è disattiva.",
+  "Default (workspace-write)": "Predefinita (scrittura workspace)",
+  "Read-only": "Sola lettura",
+  "Workspace write": "Scrittura workspace",
+  "Full access (no sandbox)": "Accesso completo (senza sandbox)",
+  Profile: "Profilo",
+  "Optional Codex config profile (~/.codex/<name>.config.toml).":
+    "Profilo di configurazione Codex opzionale (~/.codex/<nome>.config.toml).",
+  "e.g. work": "es. work",
 } as const satisfies Record<string, string>;
 
 export type TranslationKey = keyof typeof IT_TRANSLATIONS;

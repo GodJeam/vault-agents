@@ -180,4 +180,33 @@ test("modelCatalog supports custom ProviderEffortConfig strategies without hardc
   );
   assert.equal(noneState.supportsEffort, false);
   assert.deepEqual(noneState.availableEfforts, []);
+
+  // Codex option-based reasoningEffort supports ultra and persistent
+  const codexCatalog = [
+    {
+      id: "gpt-6.3-astra",
+      label: "GPT-6.3-Astra",
+      efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+      contextLimit: 272000,
+    },
+  ];
+  const codexCfg = {
+    binary: "codex",
+    model: "gpt-6.3-astra",
+    options: { reasoningEffort: "ultra", sandbox: "", profile: "" },
+  };
+  const codexState = resolveActiveModelState("codex", codexCfg, "", codexCatalog);
+  assert.equal(codexState.supportsEffort, true);
+  assert.equal(codexState.effort, "ultra");
+  assert.deepEqual(codexState.availableEfforts, [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+  ]);
+  applyEffortChoice("codex", codexCfg, "", "persistent", codexCatalog);
+  assert.equal(codexCfg.options.reasoningEffort, "persistent");
 });

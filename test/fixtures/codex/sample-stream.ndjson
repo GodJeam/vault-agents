@@ -1,0 +1,8 @@
+{"type":"thread.started","thread_id":"01a27495-8407-7b90-a468-2bbfd4ea8852"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Checking workspace files first."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"ls -la","cwd":"/mock/vault","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"ls -la","cwd":"/mock/vault","aggregated_output":"README.md\nsrc/","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"/mock/vault/Notes.md","kind":"update"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"All set, updated Notes.md.","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":11870,"cached_input_tokens":9472,"cache_write_input_tokens":0,"output_tokens":18,"reasoning_output_tokens":7}}
