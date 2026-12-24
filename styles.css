@@ -1728,3 +1728,133 @@
   width: 14px;
   height: 14px;
 }
+
+/* ====== Conduit Brand UI (Welcome Card & Settings Header) ====== */
+
+.va-conduit-logo-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.va-welcome-card {
+  margin: auto 0;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  max-width: 340px;
+  width: 100%;
+  padding: 24px 16px;
+  animation: opencode-fade-in 0.2s ease;
+}
+
+.va-welcome-logo {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+
+.va-welcome-title {
+  font-size: var(--font-ui-large, 18px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-normal);
+  line-height: 1.2;
+}
+
+.va-welcome-desc {
+  font-size: var(--font-ui-small, 13px);
+  color: var(--text-muted);
+  line-height: 1.45;
+  max-width: 280px;
+}
+
+.va-welcome-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.va-welcome-hint-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-smaller);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.va-welcome-hint-chip:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.va-welcome-hint-key {
+  font-family: var(--font-monospace);
+  font-weight: 600;
+  color: var(--text-accent);
+}
+
+.va-settings-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 0 18px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.va-settings-brand-logo {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+}
+
+.va-settings-brand-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.va-settings-brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.va-settings-brand-name {
+  font-size: var(--font-ui-large, 18px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-normal);
+  line-height: 1.2;
+}
+
+.va-settings-brand-version {
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+}
+
+.va-settings-brand-tagline {
+  font-size: var(--font-ui-small, 13px);
+  color: var(--text-muted);
+  line-height: 1.35;
+}

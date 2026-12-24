@@ -18,6 +18,7 @@ import {
   CONDUIT_ICON_ID,
   CONDUIT_ICON_SVG,
   buildAgentSvgMarkup,
+  buildConduitColorSvg,
 } from "../src/shared/agentIcons";
 import { fuzzyMatchScore } from "../src/shared/suggestModals";
 import { createMockHost, makeMockEl } from "./helpers";
@@ -134,6 +135,15 @@ test("Official SVG agent icons are defined for all providers in original brand c
   assert.equal(CONDUIT_ICON_SVG.includes("<svg"), false);
   assert.ok(CONDUIT_ICON_SVG.includes('fill="currentColor"'));
   assert.ok(CONDUIT_ICON_SVG.includes("<polygon"));
+
+  const cd1 = buildConduitColorSvg();
+  const cd2 = buildConduitColorSvg();
+  assert.ok(cd1.startsWith("<svg ") && cd1.endsWith("</svg>"));
+  const cdId1 = cd1.match(/id="(va-cd-\d+-top)"/)?.[1];
+  const cdId2 = cd2.match(/id="(va-cd-\d+-top)"/)?.[1];
+  assert.ok(cdId1 && cdId2 && cdId1 !== cdId2, "Conduit gradient IDs should be unique per render");
+  assert.ok(cd1.includes(`fill="url(#${cdId1})"`));
+  assert.ok(cd2.includes(`fill="url(#${cdId2})"`));
 
   const agy1 = buildAgentSvgMarkup(AGENT_ICON_IDS.antigravity) || "";
   const agy2 = buildAgentSvgMarkup(AGENT_ICON_IDS.antigravity) || "";

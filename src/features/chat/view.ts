@@ -9,12 +9,11 @@ import type VaultAgentsPlugin from "../../main";
 import type { AgentProvider } from "../../core/provider";
 import type { EngineType, FinishInfo } from "../../core/types";
 import { StatsModal, confirmAutoApproveModal } from "../../shared/modals";
-import { CONDUIT_ICON_ID } from "../../shared/agentIcons";
+import { CONDUIT_ICON_ID, renderConduitColorLogo } from "../../shared/agentIcons";
 import { redact } from "../../core/redact";
 import type { SessionStats, TurnContext } from "./types";
 import {
   AssistantBubble,
-  metaWithCopy,
   renderErrorBubble,
   renderHistoryAssistantRow,
   renderPermissionBubble,
@@ -907,23 +906,43 @@ export class ChatView extends ItemView {
   }
 
   private addWelcome(): void {
-    const row = this.messagesEl.createDiv({
-      cls: "opencode-message opencode-message--assistant opencode-welcome",
+    const card = this.messagesEl.createDiv({
+      cls: "opencode-welcome va-welcome-card",
     });
-    const text = this.plugin.t(
-      "Hi! I am Conduit, connecting local AI CLI agents directly to your " +
-        "notes. Write a message below. Try the commands: / for commands, " +
-        "@ to attach a file, ! for quick actions."
-    );
-    metaWithCopy(
-      row,
-      this.assistantLabel(),
-      () => text,
-      (t) => this.copyText(t),
-      this.plugin.t("Copy text"),
-      this.assistantIcon()
-    );
-    row.createDiv({ text, cls: "opencode-bubble" });
+
+    const logoEl = card.createDiv({ cls: "va-welcome-logo" });
+    renderConduitColorLogo(logoEl);
+
+    card.createDiv({ text: "Conduit", cls: "va-welcome-title" });
+    card.createDiv({
+      text: this.plugin.t(
+        "Connect local AI CLI agents directly to your notes."
+      ),
+      cls: "va-welcome-desc",
+    });
+
+    const hints = card.createDiv({ cls: "va-welcome-hints" });
+    const shortcuts: Array<{ trigger: string; label: string }> = [
+      { trigger: "/", label: this.plugin.t("Commands") },
+      { trigger: "@", label: this.plugin.t("Attach file") },
+      { trigger: "!", label: this.plugin.t("Quick actions") },
+    ];
+    for (const s of shortcuts) {
+      const btn = hints.createEl("button", {
+        cls: "va-welcome-hint-chip",
+        attr: { type: "button" },
+      });
+      btn.createSpan({ text: s.trigger, cls: "va-welcome-hint-key" });
+      btn.createSpan({ text: s.label, cls: "va-welcome-hint-label" });
+      btn.addEventListener("click", () => {
+        if (!this.inputEl || this.isBusy()) return;
+        this.inputEl.value = s.trigger;
+        this.inputEl.focus();
+        this.inputEl.setSelectionRange(s.trigger.length, s.trigger.length);
+        this.autoResizeInput();
+        this.suggestPopup?.onInputChange();
+      });
+    }
   }
 
   private async send(): Promise<void> {
