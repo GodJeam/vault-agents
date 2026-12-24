@@ -48,8 +48,8 @@ An **Obsidian** desktop plugin that connects local AI CLI agents (**Antigravity*
 ### From Source
 
 ```bash
-git clone https://github.com/GodJeam/vault-agents.git
-cd vault-agents
+git clone https://github.com/GodJeam/conduit.git
+cd conduit
 npm install
 npm run build
 ```
