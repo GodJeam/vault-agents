@@ -15,6 +15,8 @@ import { AssistantBubble } from "../src/features/chat/messageBubble";
 import {
   AGENT_ICON_IDS,
   AGENT_ICON_SVGS,
+  CONDUIT_ICON_ID,
+  CONDUIT_ICON_SVG,
   buildAgentSvgMarkup,
 } from "../src/shared/agentIcons";
 import { fuzzyMatchScore } from "../src/shared/suggestModals";
@@ -128,6 +130,10 @@ test("Official SVG agent icons are defined for all providers in original brand c
   }
 
   assert.equal(buildAgentSvgMarkup("bot"), null);
+  assert.equal(CONDUIT_ICON_ID, "conduit-logo");
+  assert.equal(CONDUIT_ICON_SVG.includes("<svg"), false);
+  assert.ok(CONDUIT_ICON_SVG.includes('fill="currentColor"'));
+  assert.ok(CONDUIT_ICON_SVG.includes("<polygon"));
 
   const agy1 = buildAgentSvgMarkup(AGENT_ICON_IDS.antigravity) || "";
   const agy2 = buildAgentSvgMarkup(AGENT_ICON_IDS.antigravity) || "";

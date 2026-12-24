@@ -17,7 +17,7 @@ import {
 } from "./core/types";
 import { MODEL_CACHE_TTL_MS } from "./core/modelCatalog";
 import { VaultAgentsSettingTab } from "./features/settings/settingsTab";
-import { registerAgentIcons } from "./shared/agentIcons";
+import { CONDUIT_ICON_ID, registerAgentIcons } from "./shared/agentIcons";
 import { translate, type TranslatableText } from "./i18n";
 
 export type {
@@ -70,19 +70,19 @@ export default class VaultAgentsPlugin extends Plugin implements RunnerHost {
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this));
 
-    this.addRibbonIcon("bot", t("New Vault Agents chat"), () => {
+    this.addRibbonIcon(CONDUIT_ICON_ID, t("New Conduit chat"), () => {
       void this.openNewChatView();
     });
 
     this.addCommand({
       id: "open-chat",
-      name: t("Open Vault Agents chat"),
+      name: t("Open Conduit chat"),
       callback: () => this.openChatView(),
     });
 
     this.addCommand({
       id: "new-chat",
-      name: t("New Vault Agents chat"),
+      name: t("New Conduit chat"),
       callback: () => this.openNewChatView(),
     });
 

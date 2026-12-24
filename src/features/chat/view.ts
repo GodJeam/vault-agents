@@ -9,6 +9,7 @@ import type VaultAgentsPlugin from "../../main";
 import type { AgentProvider } from "../../core/provider";
 import type { EngineType, FinishInfo } from "../../core/types";
 import { StatsModal, confirmAutoApproveModal } from "../../shared/modals";
+import { CONDUIT_ICON_ID } from "../../shared/agentIcons";
 import { redact } from "../../core/redact";
 import type { SessionStats, TurnContext } from "./types";
 import {
@@ -174,11 +175,11 @@ export class ChatView extends ItemView {
   }
 
   getDisplayText(): string {
-    return this.plugin.t("Vault Agents chat");
+    return this.plugin.t("Conduit chat");
   }
 
   getIcon(): string {
-    return "bot";
+    return CONDUIT_ICON_ID;
   }
 
   async onOpen(): Promise<void> {
@@ -910,7 +911,7 @@ export class ChatView extends ItemView {
       cls: "opencode-message opencode-message--assistant opencode-welcome",
     });
     const text = this.plugin.t(
-      "Hi! I am Vault Agents, connecting AI agents directly to your " +
+      "Hi! I am Conduit, connecting local AI CLI agents directly to your " +
         "notes. Write a message below. Try the commands: / for commands, " +
         "@ to attach a file, ! for quick actions."
     );
