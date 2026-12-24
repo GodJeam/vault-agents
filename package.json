@@ -1,7 +1,7 @@
 {
   "name": "vault-agents",
-  "version": "0.7.1",
-  "description": "Multi-agent AI orchestrator for Obsidian",
+  "version": "0.7.2",
+  "description": "Conduit — multi-agent local AI CLI orchestrator for Obsidian",
   "repository": "https://github.com/GodJeam/vault-agents",
   "main": "main.js",
   "scripts": {
@@ -11,6 +11,7 @@
   },
   "keywords": [
     "obsidian",
+    "conduit",
     "ai",
     "agents",
     "multi-agent",

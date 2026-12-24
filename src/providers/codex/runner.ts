@@ -417,7 +417,7 @@ export class CodexRunner extends BaseCliRunner implements AgentProvider {
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "vault-agents", version: "0.7.1" } },
+        params: { clientInfo: { name: "vault-agents", version: "0.7.2" } },
       });
     });
   }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mock CLI Simulator for Vault Agents.
+ * Mock CLI Simulator for Conduit.
  *
  * Allows testing any registered AI agent provider live inside Obsidian (or from
  * automated tests) without installing or authenticating the real CLI binary.
@@ -48,7 +48,7 @@ if (args[0] === "acp" || args[0] === "app-server") {
 
 // 1. Handle `--version`
 if (args.includes("--version") || args.includes("-v")) {
-  console.log(`${engine}-mock 1.0.0 (Vault Agents Mock CLI Simulator)`);
+  console.log(`${engine}-mock 1.0.0 (Conduit Mock CLI Simulator)`);
   process.exit(0);
 }
 

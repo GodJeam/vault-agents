@@ -1,5 +1,15 @@
 import { addIcon, setIcon } from "obsidian";
 
+export const CONDUIT_ICON_ID = "conduit-logo";
+
+// Official Conduit monochrome plugin mark (Obsidian 100x100 canvas, adapts to theme via currentColor)
+export const CONDUIT_ICON_SVG =
+  '<polygon points="35.25,20.12 46.04,38.80 65.86,38.80 63.32,43.20 43.50,43.20 32.71,24.52" fill="currentColor"/>' +
+  '<polygon points="18.00,47.40 60.57,47.40 60.57,52.60 18.00,52.60" fill="currentColor"/>' +
+  '<polygon points="35.25,79.88 46.04,61.20 65.86,61.20 63.32,56.80 43.50,56.80 32.71,75.48" fill="currentColor"/>' +
+  '<polygon points="84.30,36.66 70.00,11.89 26.00,11.89 4.00,50.00 26.00,88.11 70.00,88.11 84.30,63.34 61.05,76.76 62.25,74.68 33.75,74.68 19.50,50.00 33.75,25.32 62.25,25.32 61.05,23.24" fill="currentColor"/>' +
+  '<polygon points="56.89,50.00 66.42,33.50 95.00,50.00 66.42,66.50" fill="currentColor"/>';
+
 export const AGENT_ICON_IDS = {
   antigravity: "va-agent-antigravity",
   opencode: "va-agent-opencode",
@@ -126,10 +136,11 @@ export function renderAgentIcon(container: HTMLElement, iconId: string): void {
   setIcon(container, iconId);
 }
 
-/** Register fallback icon definitions with Obsidian's icon registry. */
+/** Register plugin and agent icon definitions with Obsidian's icon registry. */
 export function registerAgentIcons(): void {
   if (iconsRegistered) return;
   iconsRegistered = true;
+  addIcon(CONDUIT_ICON_ID, CONDUIT_ICON_SVG);
   for (const [id, svg] of Object.entries(AGENT_ICON_SVGS)) {
     addIcon(id, svg);
   }

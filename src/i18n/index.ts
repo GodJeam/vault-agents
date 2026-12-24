@@ -101,8 +101,8 @@ export const IT_TRANSLATIONS = {
   "(custom)": "(personalizzato)",
 
   // --- main commands ---
-  "New Vault Agents chat": "Nuova chat Vault Agents",
-  "Open Vault Agents chat": "Apri chat Vault Agents",
+  "New Conduit chat": "Nuova chat Conduit",
+  "Open Conduit chat": "Apri chat Conduit",
   "Continue in a new session (by summarizing)":
     "Continua in una nuova sessione (riassumendo)",
   "Send selection to agent": "Invia selezione all'agente",
@@ -121,15 +121,15 @@ export const IT_TRANSLATIONS = {
   // --- chat view ---
   "You": "Tu",
   "Opencode": "Opencode",
-  "Vault Agents chat": "Chat Vault Agents",
+  "Conduit chat": "Chat Conduit",
   "Error": "Errore",
   "Copy text": "Copia testo",
   "Text copied.": "Testo copiato.",
   "Type a message for the agent... (Enter to send, Shift+Enter for a new line)":
     "Scrivi un messaggio per l'agente... (Invio per inviare, " +
     "Shift+Invio per andare a capo)",
-  "Hi! I am Vault Agents, connecting AI agents directly to your notes. Write a message below. Try the commands: / for commands, @ to attach a file, ! for quick actions.":
-    "Ciao! Sono Vault Agents, il plugin che connette gli agenti AI " +
+  "Hi! I am Conduit, connecting local AI CLI agents directly to your notes. Write a message below. Try the commands: / for commands, @ to attach a file, ! for quick actions.":
+    "Ciao! Sono Conduit, il plugin che connette gli agenti AI CLI locali " +
     "direttamente alle tue note. Scrivi un messaggio qui sotto. Prova " +
     "i comandi: / per le azioni, @ per allegare file, ! per azioni rapide.",
   "Send": "Invia",

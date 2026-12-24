@@ -1,4 +1,4 @@
-# Contributing to Vault Agents
+# Contributing to Conduit
 
 ## Branches
 
