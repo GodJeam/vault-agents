@@ -719,7 +719,7 @@ export function runCodexAppServerTurn(
   });
 
   const initReqId = sendRequest("initialize", {
-    clientInfo: { name: "vault-agents", version: "0.7.2" },
+    clientInfo: { name: "vault-agents", version: "0.7.3" },
   });
 
   return {

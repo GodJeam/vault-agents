@@ -122,6 +122,10 @@ export const IT_TRANSLATIONS = {
   "You": "Tu",
   "Opencode": "Opencode",
   "Conduit chat": "Chat Conduit",
+  "Connect local AI CLI agents directly to your notes.":
+    "Connette gli agenti AI CLI locali direttamente alle tue note.",
+  "Commands": "Comandi",
+  "Quick actions": "Azioni rapide",
   "Error": "Errore",
   "Copy text": "Copia testo",
   "Text copied.": "Testo copiato.",

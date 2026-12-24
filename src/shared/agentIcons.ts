@@ -102,6 +102,60 @@ function buildAntigravityColorSvg(): string {
   );
 }
 
+/** Generate the official full-color Conduit V2 SVG with per-instance gradient IDs. */
+export function buildConduitColorSvg(): string {
+  const uid = ++svgUid;
+  const p = `va-cd-${uid}`;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" stroke="none" class="va-conduit-logo-svg">` +
+    `<defs>` +
+    `<linearGradient id="${p}-top" gradientUnits="userSpaceOnUse" x1="144" y1="80" x2="348" y2="80"><stop offset="0%" stop-color="#6B6299"/><stop offset="100%" stop-color="#534B7D"/></linearGradient>` +
+    `<linearGradient id="${p}-ul" gradientUnits="userSpaceOnUse" x1="144" y1="80" x2="42" y2="256"><stop offset="0%" stop-color="#554C80"/><stop offset="100%" stop-color="#3E3761"/></linearGradient>` +
+    `<linearGradient id="${p}-ll" gradientUnits="userSpaceOnUse" x1="42" y1="256" x2="144" y2="432"><stop offset="0%" stop-color="#322C50"/><stop offset="100%" stop-color="#221E38"/></linearGradient>` +
+    `<linearGradient id="${p}-bot" gradientUnits="userSpaceOnUse" x1="144" y1="432" x2="348" y2="432"><stop offset="0%" stop-color="#1E1A33"/><stop offset="100%" stop-color="#302A4F"/></linearGradient>` +
+    `<linearGradient id="${p}-core-top" gradientUnits="userSpaceOnUse" x1="290" y1="190" x2="446" y2="256"><stop offset="0%" stop-color="#B9A3FF"/><stop offset="100%" stop-color="#8B6BF5"/></linearGradient>` +
+    `<linearGradient id="${p}-core-bot" gradientUnits="userSpaceOnUse" x1="290" y1="256" x2="446" y2="322"><stop offset="0%" stop-color="#7552E6"/><stop offset="100%" stop-color="#5233BD"/></linearGradient>` +
+    `</defs>` +
+    `<polygon points="187.66,140.55 232.66,218.50 325.23,218.50 316.57,233.50 224.00,233.50 179.00,155.55" fill="#8C6FF0"/>` +
+    `<polygon points="121.00,247.50 307.58,247.50 307.58,264.50 121.00,264.50" fill="#B29CFF"/>` +
+    `<polygon points="187.66,371.45 232.66,293.50 325.23,293.50 316.57,278.50 224.00,278.50 179.00,356.45" fill="#694AD4"/>` +
+    `<polygon points="428.00,217.89 348.00,79.33 144.00,79.33 42.00,256.00 144.00,432.67 348.00,432.67 428.00,294.11 305.00,365.12 307.00,361.66 185.00,361.66 124.00,256.00 185.00,150.34 307.00,150.34 305.00,146.88" fill="#352F54"/>` +
+    `<polygon points="428.00,217.89 348.00,79.33 314.00,138.22 326.00,159.01" fill="#4A4270"/>` +
+    `<polygon points="348.00,79.33 144.00,79.33 178.00,138.22 314.00,138.22" fill="url(#${p}-top)"/>` +
+    `<polygon points="144.00,79.33 42.00,256.00 110.00,256.00 178.00,138.22" fill="url(#${p}-ul)"/>` +
+    `<polygon points="42.00,256.00 144.00,432.67 178.00,373.78 110.00,256.00" fill="url(#${p}-ll)"/>` +
+    `<polygon points="144.00,432.67 348.00,432.67 314.00,373.78 178.00,373.78" fill="url(#${p}-bot)"/>` +
+    `<polygon points="348.00,432.67 428.00,294.11 326.00,352.99 314.00,373.78" fill="#3A335C"/>` +
+    `<polygon points="326.00,159.01 314.00,138.22 307.00,150.34 305.00,146.88" fill="#282340"/>` +
+    `<polygon points="314.00,138.22 178.00,138.22 185.00,150.34 307.00,150.34" fill="#231F38"/>` +
+    `<polygon points="178.00,138.22 110.00,256.00 124.00,256.00 185.00,150.34" fill="#2D2747"/>` +
+    `<polygon points="110.00,256.00 178.00,373.78 185.00,361.66 124.00,256.00" fill="#494070"/>` +
+    `<polygon points="178.00,373.78 314.00,373.78 307.00,361.66 185.00,361.66" fill="#594F87"/>` +
+    `<polygon points="314.00,373.78 326.00,352.99 305.00,365.12 307.00,361.66" fill="#4F467A"/>` +
+    `<polygon points="293.58,256.00 331.68,190.00 341.68,256.00" fill="#D6C7FF"/>` +
+    `<polygon points="331.68,190.00 446.00,256.00 341.68,256.00" fill="url(#${p}-core-top)"/>` +
+    `<polygon points="293.58,256.00 341.68,256.00 331.68,322.00" fill="#8B6BF0"/>` +
+    `<polygon points="341.68,256.00 446.00,256.00 331.68,322.00" fill="url(#${p}-core-bot)"/>` +
+    `</svg>`
+  );
+}
+
+/** Render the official full-color Conduit logo directly via DOMParser (falling back to monochrome icon). */
+export function renderConduitColorLogo(container: HTMLElement): void {
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(buildConduitColorSvg(), "image/svg+xml");
+    const root = doc.documentElement;
+    if (root && root.tagName.toLowerCase() === "svg" && !doc.querySelector("parsererror")) {
+      while (container.firstChild) {
+        container.removeChild(container.firstChild);
+      }
+      container.appendChild(container.ownerDocument.importNode(root, true));
+      return;
+    }
+  }
+  setIcon(container, CONDUIT_ICON_ID);
+}
+
 /**
  * Return standalone SVG markup in original brand colors for custom agent icons,
  * or null for standard Lucide icons.
